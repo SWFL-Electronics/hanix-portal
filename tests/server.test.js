@@ -1,5 +1,31 @@
 import { expect, test } from "bun:test";
+import { unlinkSync } from "node:fs";
 import { createServer } from "../server/server.js";
+import { IdentityStore } from "../server/auth.js";
+
+test("preserves custom applications and grants across portal restarts", () => {
+  const path = `/tmp/hanix-portal-acl-${crypto.randomUUID()}.db`;
+  const first = new IdentityStore(path);
+  first.database.run("INSERT INTO users (username, password_hash, role, must_change) VALUES ('reader', 'fixture', 'viewer', 0)");
+  first.database.run("INSERT INTO groups (name, role) VALUES ('readers', 'viewer')");
+  first.database.run("INSERT INTO memberships (user_id, group_id) SELECT users.id, groups.id FROM users, groups WHERE users.username = 'reader' AND groups.name = 'readers'");
+  first.database.run("INSERT INTO apps (name, url, mode, source) VALUES ('Custom status', 'https://status.example.test/', 'external', 'custom')");
+  first.database.run("INSERT INTO app_groups (app_id, group_id) SELECT apps.id, groups.id FROM apps, groups WHERE apps.name = 'Custom status' AND groups.name = 'readers'");
+  first.syncRegistryApps([{ instanceId: "registry-app", web: { domain: "registry.example.test" } }]);
+  first.database.run("INSERT INTO app_groups (app_id, group_id) SELECT apps.id, groups.id FROM apps, groups WHERE apps.registry_id = 'registry-app' AND groups.name = 'readers'");
+  first.database.close();
+
+  const restarted = new IdentityStore(path);
+  try {
+    restarted.syncRegistryApps([{ instanceId: "registry-app", web: { domain: "registry-new.example.test" } }]);
+    const visible = restarted.apps({ username: "reader", role: "viewer" });
+    expect(visible.map((app) => app.name)).toEqual(["Custom status", "registry-app"]);
+    expect(visible.find((app) => app.registryId === "registry-app").url).toBe("https://registry-new.example.test/");
+  } finally {
+    restarted.database.close();
+    unlinkSync(path);
+  }
+});
 
 test("serves health and portal shell", async () => {
   process.env.HANIX_PORTAL_PORT = "0";

@@ -11,34 +11,37 @@ export class IdentityStore {
     this.database.run("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, must_change INTEGER NOT NULL DEFAULT 1)");
     this.database.run("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)");
     this.database.run("CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, role TEXT NOT NULL DEFAULT 'viewer')");
-    this.database.run("CREATE TABLE IF NOT EXISTS apps (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, description TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'external', source TEXT NOT NULL DEFAULT 'custom', icon TEXT NOT NULL DEFAULT 'grid', monitor INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1)");
+    this.database.run("CREATE TABLE IF NOT EXISTS apps (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, description TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'external', source TEXT NOT NULL DEFAULT 'custom', icon TEXT NOT NULL DEFAULT 'grid', monitor INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, registry_id TEXT)");
     try { this.database.run("ALTER TABLE apps ADD COLUMN source TEXT NOT NULL DEFAULT 'custom'"); } catch {}
     try { this.database.run("ALTER TABLE apps ADD COLUMN icon TEXT NOT NULL DEFAULT 'grid'"); } catch {}
     try { this.database.run("ALTER TABLE apps ADD COLUMN monitor INTEGER NOT NULL DEFAULT 0"); } catch {}
-    const registryApps = process.env.HANIX_REGISTRY_APPS_B64 ? Buffer.from(process.env.HANIX_REGISTRY_APPS_B64, "base64").toString("utf8") : process.env.HANIX_REGISTRY_APPS;
-    this.seedRegistryApps(registryApps);
+    try { this.database.run("ALTER TABLE apps ADD COLUMN registry_id TEXT"); } catch {}
+    this.database.run("CREATE UNIQUE INDEX IF NOT EXISTS apps_registry_id_idx ON apps (registry_id) WHERE registry_id IS NOT NULL");
     this.database.run("CREATE TABLE IF NOT EXISTS memberships (user_id INTEGER NOT NULL, group_id INTEGER NOT NULL, UNIQUE(user_id, group_id))");
     this.database.run("CREATE TABLE IF NOT EXISTS app_groups (app_id INTEGER NOT NULL, group_id INTEGER NOT NULL, UNIQUE(app_id, group_id))");
-    // The registry is the only durable application directory source. Remove
-    // legacy portal-local/demo entries left by earlier development builds.
-    this.database.run("DELETE FROM app_groups WHERE app_id IN (SELECT id FROM apps WHERE source != 'hanix-registry')");
-    this.database.run("DELETE FROM apps WHERE source != 'hanix-registry'");
     this.database.run("CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL)");
     this.database.run("CREATE TABLE IF NOT EXISTS providers (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, issuer TEXT NOT NULL, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, secret_ref TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0)");
     this.database.run("CREATE TABLE IF NOT EXISTS external_identities (issuer TEXT NOT NULL, subject TEXT NOT NULL, user_id INTEGER NOT NULL, UNIQUE(issuer, subject))");
   }
 
-  /** Seed only pinned registry metadata; administrator CRUD owns portal entries thereafter. */
-  seedRegistryApps(serialized) {
-    if (!serialized) return;
-    let records;
-    try { records = JSON.parse(serialized); } catch { return; }
-    for (const app of records) {
-      try {
-        const parsed = new URL(app.url);
-        if (!app.name?.trim() || !["https:", "http:"].includes(parsed.protocol)) continue;
-        this.database.query("INSERT INTO apps (name, description, url, mode, source, icon, monitor) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET description=excluded.description, url=excluded.url, mode=excluded.mode, source=excluded.source, icon=excluded.icon, monitor=excluded.monitor").run(app.name.trim(), app.description ?? "", parsed.toString(), app.mode === "embedded" ? "embedded" : "external", app.source ?? "hanix-registry", app.icon ?? "grid", app.monitor === true ? 1 : 0);
-      } catch {}
+  /** Reconcile app identity while preserving all existing grants and user labels. */
+  syncRegistryApps(applications) {
+    for (const app of applications) {
+      const registryId = app.instanceId;
+      if (typeof registryId !== "string" || !/^[a-z][a-z0-9-]*$/.test(registryId)) continue;
+      const domain = app.web?.domain;
+      const url = typeof domain === "string" ? `https://${domain}/` : "";
+      let record = this.database.query("SELECT id FROM apps WHERE registry_id = ?").get(registryId);
+      if (!record) {
+        record = this.database.query("SELECT id FROM apps WHERE source = 'hanix-registry' AND registry_id IS NULL AND (name = ? OR (? != '' AND url = ?)) LIMIT 1").get(registryId, url, url);
+      }
+      if (record) {
+        this.database.query("UPDATE apps SET registry_id = ?, source = 'hanix-registry', url = CASE WHEN ? != '' THEN ? ELSE url END WHERE id = ?").run(registryId, url, url, record.id);
+        continue;
+      }
+      const collision = this.database.query("SELECT 1 FROM apps WHERE name = ?").get(registryId);
+      const name = collision ? `${registryId} (HaNix)` : registryId;
+      this.database.query("INSERT INTO apps (name, description, url, source, registry_id) VALUES (?, ?, ?, 'hanix-registry', ?)").run(name, "Registry-managed HaNix application", url, registryId);
     }
   }
 
@@ -111,13 +114,13 @@ export class IdentityStore {
 
   /** Return the application directory visible to an authenticated user. */
   apps(session) {
-    if (session.role === "administrator") return this.database.query("SELECT id, name, description, url, mode, source, icon, monitor, enabled FROM apps WHERE enabled = 1 ORDER BY name").all();
-    return this.database.query("SELECT DISTINCT apps.id, apps.name, apps.description, apps.url, apps.mode, apps.source, apps.icon, apps.monitor, apps.enabled FROM apps JOIN app_groups ON app_groups.app_id = apps.id JOIN memberships ON memberships.group_id = app_groups.group_id JOIN users ON users.id = memberships.user_id WHERE apps.enabled = 1 AND users.username = ? ORDER BY apps.name").all(session.username);
+    if (session.role === "administrator") return this.database.query("SELECT id, name, description, url, mode, source, icon, monitor, enabled, registry_id AS registryId FROM apps WHERE enabled = 1 ORDER BY name").all();
+    return this.database.query("SELECT DISTINCT apps.id, apps.name, apps.description, apps.url, apps.mode, apps.source, apps.icon, apps.monitor, apps.enabled, apps.registry_id AS registryId FROM apps JOIN app_groups ON app_groups.app_id = apps.id JOIN memberships ON memberships.group_id = app_groups.group_id JOIN users ON users.id = memberships.user_id WHERE apps.enabled = 1 AND users.username = ? ORDER BY apps.name").all(session.username);
   }
 
   /** Resolve one application only when the current session has its grant. */
   app(session, id) {
-    const record = this.database.query("SELECT id, name, description, url, mode, source, icon, monitor, enabled FROM apps WHERE id = ? AND enabled = 1").get(Number(id));
+    const record = this.database.query("SELECT id, name, description, url, mode, source, icon, monitor, enabled, registry_id AS registryId FROM apps WHERE id = ? AND enabled = 1").get(Number(id));
     if (!record) return null;
     if (session.role === "administrator") return record;
     return this.database.query("SELECT 1 FROM app_groups JOIN memberships ON memberships.group_id = app_groups.group_id JOIN users ON users.id = memberships.user_id WHERE app_groups.app_id = ? AND users.id = (SELECT id FROM users WHERE username = ?)").get(record.id, session.username) ? record : null;
@@ -226,6 +229,7 @@ export class IdentityStore {
 
   /** Remove a directory entry and its grant edges. */
   deleteApp(id) {
+    if (this.database.query("SELECT 1 FROM apps WHERE id = ? AND registry_id IS NOT NULL").get(id)) throw new Error("registry-managed apps are removed through fleet configuration");
     this.database.query("DELETE FROM app_groups WHERE app_id = ?").run(id);
     this.database.query("DELETE FROM apps WHERE id = ?").run(id);
   }

@@ -65,15 +65,78 @@ async function resourceRecords(endpoint) {
     const records = new Map();
     for (const item of payload.kvs ?? []) {
       const key = atob(item.key ?? "");
-      if (!key.endsWith("/resources") && !key.endsWith("/units/hanix-portal.service")) continue;
+      const appMatch = key.match(/\/apps\/([^/]+)$/);
+      if (!key.endsWith("/resources") && !appMatch) continue;
       const value = JSON.parse(atob(item.value ?? ""));
       const nodeId = key.split("/")[4];
       const current = records.get(nodeId) ?? {};
       if (key.endsWith("/resources")) records.set(nodeId, { ...current, ...value });
-      else records.set(nodeId, { ...current, unit: value });
+      else records.set(nodeId, { ...current, applications: { ...current.applications, [appMatch[1]]: value } });
     }
     return new Map([...records.values()].filter((value) => value.address).map((value) => [value.address, value]));
   } catch { return new Map(); }
+}
+
+/** Read desired app contracts and current ownership observations from etcd. */
+export async function registryApps(
+  session,
+  identity,
+  etcdBases = endpoints.map((endpoint) => `http://${endpoint}:2379`),
+) {
+  for (const base of etcdBases) {
+    try {
+      const response = await fetch(`${base}/v3/kv/range`, {
+        signal: AbortSignal.timeout(1500), method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ key: btoa("/hanix/v1/"), range_end: btoa("/hanix/v10") }),
+      });
+      if (!response.ok) continue;
+      const payload = await response.json();
+      const records = new Map();
+      for (const item of payload.kvs ?? []) {
+        try { records.set(atob(item.key), JSON.parse(atob(item.value))); } catch {}
+      }
+      const manifest = records.get("/hanix/v1/manifest/current");
+      if (!Array.isArray(manifest?.applications)) return [];
+      identity.syncRegistryApps(manifest.applications);
+      const visible = identity.apps(session);
+      const administrator = session.role === "administrator";
+      return manifest.applications.map((app) => {
+        const assignment = records.get(`/hanix/v1/assignments/${app.instanceId}`);
+        const observed = assignment && records.get(`/hanix/v1/nodes/${assignment.node_id}/apps/${app.instanceId}`);
+        const status = records.get(`/hanix/v1/apps/${app.instanceId}/status`);
+        const domain = app.web?.domain;
+        const route = (records.get("/hanix/v1/routes/current")?.routes ?? []).find((entry) => entry.instanceId === app.instanceId);
+        const ready = Boolean(
+          route && assignment?.desiredState === "running" &&
+          observed?.status === "healthy" && observed?.ready &&
+          route.generation === assignment.generation &&
+          route.specDigest === assignment.specDigest &&
+          route.expiresAt > Date.now() / 1000 &&
+          observed.sessionId === assignment.session_id &&
+          observed.generation === assignment.generation &&
+          observed.specDigest === assignment.specDigest
+        );
+        const grant = visible.find((item) => item.registryId === app.instanceId);
+        if (!administrator && !grant) return null;
+        return {
+          id: grant?.id ?? `registry:${app.instanceId}`,
+          registryId: app.instanceId,
+          name: grant?.name ?? app.instanceId,
+          description: grant?.description ?? "Registry-managed HaNix application",
+          url: domain ? `https://${domain}/` : "",
+          mode: "external",
+          source: "hanix-registry",
+          enabled: true,
+          registryManaged: true,
+          health: ready ? "healthy" : status?.state ?? observed?.status ?? "unknown",
+          nodeId: assignment?.node_id ?? null,
+          generation: assignment?.generation ?? null,
+          ready,
+        };
+      }).filter(Boolean);
+    } catch {}
+  }
+  return [];
 }
 
 /** Create the Bun HTTP application. */
@@ -167,20 +230,19 @@ export async function createServer() {
       }
       if (url.pathname === "/api/apps" && request.method === "GET") {
         if (!session || session.must_change) return Response.json({ error: "authentication required" }, { status: 401 });
-        return Response.json(identity.apps(session));
+        const catalog = await registryApps(session, identity);
+        const liveRegistryIds = new Set(catalog.map((app) => app.registryId));
+        const configured = identity.apps(session).filter((item) => !item.registryId || liveRegistryIds.has(item.registryId));
+        const matches = (item, app) => item.registryId && item.registryId === app.registryId;
+        const linked = configured.map((item) => { const runtime = catalog.find((app) => matches(item, app)); return runtime ? { ...item, ...runtime, id: item.id, name: item.name, url: item.url } : item; });
+        return Response.json(session.role === "administrator" ? [...linked, ...catalog.filter((app) => !configured.some((item) => matches(item, app)))] : linked);
       }
       if (url.pathname.startsWith("/api/apps/") && url.pathname.endsWith("/frame") && request.method === "GET") {
         if (!session || session.must_change) return Response.json({ error: "authentication required" }, { status: 401 });
         const item = identity.app(session, url.pathname.split("/").at(-2));
         if (!item || item.mode !== "embedded") return Response.json({ error: "application access denied" }, { status: 403 });
         try {
-          const target = new URL(item.url);
-          if (target.hostname === "hanix.mossmsp.com") {
-            target.protocol = "http:";
-            target.hostname = "127.0.0.1";
-            target.port = String(process.env.HANIX_PORTAL_PORT ?? 8080);
-          }
-          const upstream = await fetch(target, { signal: AbortSignal.timeout(5000) });
+          const upstream = await fetch(item.url, { signal: AbortSignal.timeout(5000) });
           const headers = new Headers(upstream.headers);
           headers.delete("set-cookie");
           headers.set("content-security-policy", "frame-ancestors 'self'");

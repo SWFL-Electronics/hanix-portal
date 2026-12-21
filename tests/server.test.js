@@ -12,6 +12,7 @@ test("preserves custom applications and grants across portal restarts", () => {
   first.database.run("INSERT INTO apps (name, url, mode, source) VALUES ('Custom status', 'https://status.example.test/', 'external', 'custom')");
   first.database.run("INSERT INTO app_groups (app_id, group_id) SELECT apps.id, groups.id FROM apps, groups WHERE apps.name = 'Custom status' AND groups.name = 'readers'");
   first.syncRegistryApps([{ instanceId: "registry-app", web: { domain: "registry.example.test" } }]);
+  first.database.run("UPDATE apps SET mode = 'embedded' WHERE registry_id = 'registry-app'");
   first.database.run("INSERT INTO app_groups (app_id, group_id) SELECT apps.id, groups.id FROM apps, groups WHERE apps.registry_id = 'registry-app' AND groups.name = 'readers'");
   first.database.close();
 
@@ -21,6 +22,7 @@ test("preserves custom applications and grants across portal restarts", () => {
     const visible = restarted.apps({ username: "reader", role: "viewer" });
     expect(visible.map((app) => app.name)).toEqual(["Custom status", "registry-app"]);
     expect(visible.find((app) => app.registryId === "registry-app").url).toBe("https://registry-new.example.test/");
+    expect(visible.find((app) => app.registryId === "registry-app").mode).toBe("embedded");
   } finally {
     restarted.database.close();
     unlinkSync(path);
@@ -73,6 +75,14 @@ test("bootstraps admin and requires password change", async () => {
     expect(lastAdmin.status).toBe(400);
     const application = await fetch(`http://localhost:${server.port}/api/admin/apps`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "Status", url: "https://status.example.test/", mode: "embedded", groups: ["administrators"] }) });
     expect(application.status).toBe(201);
+    const createdApp = (await (await fetch(`http://localhost:${server.port}/api/apps`, { headers: { cookie } })).json()).find((app) => app.name === "Status");
+    const frame = await fetch(`http://localhost:${server.port}/api/apps/${createdApp.id}/frame`, { headers: { cookie }, redirect: "manual" });
+    expect(frame.status).toBe(302);
+    expect(frame.headers.get("location")).toBe("https://status.example.test/");
+    expect(frame.headers.get("content-security-policy")).toBeNull();
+    const operatorLogin = await fetch(`http://localhost:${server.port}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "operator", password: "operator-secure-password" }) });
+    const operatorCookie = operatorLogin.headers.get("set-cookie").split(";", 1)[0];
+    expect((await fetch(`http://localhost:${server.port}/api/apps/${createdApp.id}/frame`, { headers: { cookie: operatorCookie }, redirect: "manual" })).status).toBe(403);
     const visible = await fetch(`http://localhost:${server.port}/api/apps`, { headers: { cookie } });
     expect((await visible.json()).length).toBe(1);
     expect((await fetch(`http://localhost:${server.port}/api/logout`, { method: "POST", headers: { cookie } })).status).toBe(200);

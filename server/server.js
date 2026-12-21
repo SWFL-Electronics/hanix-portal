@@ -124,7 +124,7 @@ export async function registryApps(
           name: grant?.name ?? app.instanceId,
           description: grant?.description ?? "Registry-managed HaNix application",
           url: domain ? `https://${domain}/` : "",
-          mode: "external",
+          mode: grant?.mode ?? "external",
           source: "hanix-registry",
           enabled: true,
           registryManaged: true,
@@ -241,13 +241,7 @@ export async function createServer() {
         if (!session || session.must_change) return Response.json({ error: "authentication required" }, { status: 401 });
         const item = identity.app(session, url.pathname.split("/").at(-2));
         if (!item || item.mode !== "embedded") return Response.json({ error: "application access denied" }, { status: 403 });
-        try {
-          const upstream = await fetch(item.url, { signal: AbortSignal.timeout(5000) });
-          const headers = new Headers(upstream.headers);
-          headers.delete("set-cookie");
-          headers.set("content-security-policy", "frame-ancestors 'self'");
-          return new Response(upstream.body, { status: upstream.status, headers });
-        } catch { return Response.json({ error: "application unavailable" }, { status: 502 }); }
+        return new Response(null, { status: 302, headers: { location: item.url } });
       }
       if (url.pathname === "/api/admin/users" && request.method === "GET") {
         if (!session || session.role !== "administrator" || session.must_change) return Response.json({ error: "forbidden" }, { status: 403 });

@@ -35,6 +35,7 @@ test("discovers generic enabled apps and applies persistent registry ACLs", asyn
     [base],
   );
   expect(permitted.map((app) => app.name)).toEqual(["Ready"]);
+  expect(permitted[0].mode).toBe("external");
 
   const customOnly = await registryApps(
     { role: "viewer" },

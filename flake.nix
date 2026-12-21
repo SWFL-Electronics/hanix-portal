@@ -39,6 +39,7 @@
         mainUnit = "hanix-portal.service";
         port = 8080;
         readiness = "http";
+        readinessPath = "/health";
         startupTimeout = 30;
         shutdownTimeout = 30;
         resources = { cpuShares = 100; memoryBytes = 134217728; };

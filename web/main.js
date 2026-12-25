@@ -158,7 +158,24 @@ function startShell(user) {
     if (target) {
       target.textContent = JSON.stringify(result.body, null, 2);
       const cards = document.querySelector("#status-cards");
-      if (cards) cards.replaceChildren(...(result.body.nodes || []).map((node) => { const card = document.createElement("button"); card.type = "button"; card.className = `status-card ${node.state}`; card.setAttribute("aria-expanded", "false"); card.innerHTML = `<strong></strong><span></span><small hidden></small>`; card.querySelector("strong").textContent = node.hostname ? `${node.hostname} · ${node.endpoint}` : node.endpoint; card.querySelector("span").textContent = node.role ? `${node.state} · ${node.role}` : node.state; const metrics = node.cpuPercent == null ? "CPU unavailable" : `CPU ${node.cpuPercent.toFixed(1)}% · memory available ${formatBytes(node.memoryBytes)} · disk free ${formatBytes(node.diskBytes)}`; const applications = Object.entries(node.applications || {}).map(([name, app]) => `${name}: ${app.status}${app.ready ? " / ready" : ""}`).join("; ") || "no app observations"; const uptime = node.uptimeSeconds == null ? "uptime unavailable" : `uptime ${Math.floor(node.uptimeSeconds / 3600)}h`; const platform = `${node.os || "OS unknown"} · revision ${node.systemRevision || "unknown"}`; const network = node.network ? `network RX ${formatBytes(node.network.bytesReceived)} / TX ${formatBytes(node.network.bytesSent)} · interfaces ${Object.keys(node.network.interfaces || {}).join(", ")}` : "network unavailable"; card.querySelector("small").textContent = `Source: ${node.source || "unknown"}. ${metrics}; uptime ${uptime}; applications ${applications}. ${platform}. ${network}. Observed ${node.observedAtIso || "unknown"}.`; card.addEventListener("click", () => { const expanded = card.getAttribute("aria-expanded") === "true"; card.setAttribute("aria-expanded", String(!expanded)); card.querySelector("small").hidden = expanded; }); return card; }));
+      if (cards) cards.replaceChildren(...(result.body.nodes || []).map((node) => {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = `status-card ${node.state}`;
+        card.setAttribute("aria-expanded", "false");
+        card.innerHTML = `<strong></strong><span></span><small hidden></small>`;
+        card.querySelector("strong").textContent = node.hostname ? `${node.hostname} · ${node.endpoint}` : node.endpoint;
+        card.querySelector("span").textContent = node.role ? `${node.state} · ${node.role}` : node.state;
+        const metrics = node.cpuPercent == null ? "CPU unavailable" : `CPU ${node.cpuPercent.toFixed(1)}% · memory available ${formatBytes(node.memoryBytes)} · disk free ${formatBytes(node.diskBytes)}`;
+        const applications = Object.entries(node.applications || {}).map(([name, app]) => `${name}: ${app.status}${app.ready ? " / ready" : ""}`).join("; ") || "no app observations";
+        const units = Object.entries(node.units || {}).map(([name, unit]) => `${name}: ${unit.activeState || unit.status || "unknown"}${unit.subState ? `/${unit.subState}` : ""}`).join("; ") || "no unit observations";
+        const uptime = node.uptimeSeconds == null ? "uptime unavailable" : `uptime ${Math.floor(node.uptimeSeconds / 3600)}h`;
+        const platform = `${node.os || "OS unknown"} · revision ${node.systemRevision || "unknown"}`;
+        const network = node.network ? `network RX ${formatBytes(node.network.bytesReceived)} / TX ${formatBytes(node.network.bytesSent)} · interfaces ${Object.keys(node.network.interfaces || {}).join(", ")}` : "network unavailable";
+        card.querySelector("small").textContent = `Source: ${node.source || "unknown"}. ${metrics}; uptime ${uptime}; applications ${applications}; units ${units}. ${platform}. ${network}. Observed ${node.observedAtIso || "unknown"}.`;
+        card.addEventListener("click", () => { const expanded = card.getAttribute("aria-expanded") === "true"; card.setAttribute("aria-expanded", String(!expanded)); card.querySelector("small").hidden = expanded; });
+        return card;
+      }));
       const infra = document.querySelector("#infra-cards");
       if (infra) {
         const members = result.body.etcd?.members || [];
@@ -168,7 +185,7 @@ function startShell(user) {
           ["etcd quorum", `${members.length} members`, `Cluster ${result.body.etcd?.header?.cluster_id || "unknown"}`],
           ["leader", result.body.etcd?.header?.member_id ? "observed" : "unknown", "Leader identity is supplied by the etcd observation"],
           ["agents", `${(result.body.nodes || []).filter((node) => node.source === "etcd").length} reporting`, "Resource and managed-unit observations are published by the node agents"],
-          ["controller", members.some((member) => member.name === "master-01") ? "master-01" : "unknown", `Controller membership is observed through etcd; applied Nix revisions: ${revisions || "unavailable"}`],
+          ["controller", (result.body.nodes || []).find((node) => node.role === "master" && members.some((member) => member.name === node.hostname))?.hostname || "unknown", `Available master role and etcd membership; applied Nix revisions: ${revisions || "unavailable"}`],
           ["shared storage", (result.body.nodes || []).some((node) => node.storage?.mounted) ? "mounted" : "unknown", (result.body.nodes || []).filter((node) => node.storage).map((node) => `${node.endpoint}: ${node.storage.mounted ? `${formatBytes(node.storage.freeBytes)} free of ${formatBytes(node.storage.totalBytes)}` : "not mounted"}`).join("; ") || "NFS/ZFS capacity is not exposed by the current safe API"],
           ["ZFS pools", (result.body.nodes || []).flatMap((node) => node.pools || []).length ? ((result.body.nodes || []).flatMap((node) => node.pools || []).every((pool) => pool.health === "ONLINE") ? "healthy" : "degraded") : "unknown", (result.body.nodes || []).flatMap((node) => (node.pools || []).map((pool) => `${node.endpoint}/${pool.name}: ${pool.health}, ${formatBytes(pool.freeBytes)} free of ${formatBytes(pool.sizeBytes)}`)).join("; ") || "ZFS pool data unavailable"],
           ["Caddy / VIP", owner ? `healthy · ${owner.endpoint}` : "unknown", "A fresh ready registry-managed app identifies an active VIP upstream"],

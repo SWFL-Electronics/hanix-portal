@@ -61,20 +61,26 @@ async function resourceRecords(endpoint) {
       body: JSON.stringify({ key: prefix, range_end: btoa("/hanix/v1/nodes0") }),
     });
     if (!response.ok) return new Map();
-    const payload = await response.json();
-    const records = new Map();
-    for (const item of payload.kvs ?? []) {
-      const key = atob(item.key ?? "");
-      const appMatch = key.match(/\/apps\/([^/]+)$/);
-      if (!key.endsWith("/resources") && !appMatch) continue;
-      const value = JSON.parse(atob(item.value ?? ""));
-      const nodeId = key.split("/")[4];
-      const current = records.get(nodeId) ?? {};
-      if (key.endsWith("/resources")) records.set(nodeId, { ...current, ...value });
-      else records.set(nodeId, { ...current, applications: { ...current.applications, [appMatch[1]]: value } });
-    }
-    return new Map([...records.values()].filter((value) => value.address).map((value) => [value.address, value]));
+    return parseNodeRecords(await response.json());
   } catch { return new Map(); }
+}
+
+/** Parse node resources, managed applications, and unit observations from etcd. */
+export function parseNodeRecords(payload) {
+  const records = new Map();
+  for (const item of payload.kvs ?? []) {
+    const key = atob(item.key ?? "");
+    const appMatch = key.match(/\/apps\/([^/]+)$/);
+    const unitMatch = key.match(/\/units\/([^/]+)$/);
+    if (!key.endsWith("/resources") && !appMatch && !unitMatch) continue;
+    const value = JSON.parse(atob(item.value ?? ""));
+    const nodeId = key.split("/")[4];
+    const current = records.get(nodeId) ?? {};
+    if (key.endsWith("/resources")) records.set(nodeId, { ...current, ...value });
+    else if (appMatch) records.set(nodeId, { ...current, applications: { ...current.applications, [appMatch[1]]: value } });
+    else records.set(nodeId, { ...current, units: { ...current.units, [unitMatch[1]]: value } });
+  }
+  return new Map([...records.values()].filter((value) => value.address).map((value) => [value.address, value]));
 }
 
 /** Read desired app contracts and current ownership observations from etcd. */

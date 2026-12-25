@@ -2,8 +2,22 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, unlinkSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer } from "../server/server.js";
+import { createServer, parseNodeRecords } from "../server/server.js";
 import { IdentityStore } from "../server/auth.js";
+
+test("keeps node, application, and service-unit observations together", () => {
+  const record = (key, value) => ({ key: btoa(key), value: btoa(JSON.stringify(value)) });
+  const nodes = parseNodeRecords({ kvs: [
+    record("/hanix/v1/nodes/node1/resources", { address: "192.168.2.201", hostname: "node1", role: "master" }),
+    record("/hanix/v1/nodes/node1/apps/hanix-portal", { status: "healthy", ready: true }),
+    record("/hanix/v1/nodes/node1/units/hanix-portal.service", { activeState: "active", subState: "running" }),
+  ] });
+  expect(nodes.get("192.168.2.201")).toMatchObject({
+    hostname: "node1",
+    applications: { "hanix-portal": { status: "healthy", ready: true } },
+    units: { "hanix-portal.service": { activeState: "active", subState: "running" } },
+  });
+});
 
 test("preserves custom applications and grants across portal restarts", () => {
   const path = `/tmp/hanix-portal-acl-${crypto.randomUUID()}.db`;

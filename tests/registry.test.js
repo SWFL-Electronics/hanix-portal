@@ -45,3 +45,24 @@ test("discovers generic enabled apps and applies persistent registry ACLs", asyn
   expect(customOnly).toEqual([]);
   server.stop();
 });
+
+test("accepts healthy non-web apps without an ingress route", async () => {
+  const records = {
+    "/hanix/v1/manifest/current": {
+      applications: [{ instanceId: "postgresql", web: { enable: false, serveVip: false } }],
+    },
+    "/hanix/v1/assignments/postgresql": { node_id: "node2", session_id: "session-db", generation: 56, specDigest: "digest-db", desiredState: "running" },
+    "/hanix/v1/nodes/node2/apps/postgresql": { status: "healthy", ready: true, sessionId: "session-db", generation: 56, specDigest: "digest-db" },
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return Response.json({ kvs: Object.entries(records).map(([key, value]) => ({ key: btoa(key), value: btoa(JSON.stringify(value)) })) });
+    },
+  });
+  const apps = await registryApps({ role: "administrator" }, { apps: () => [], syncRegistryApps() {} }, [`http://127.0.0.1:${server.port}`]);
+  expect(apps).toHaveLength(1);
+  expect(apps[0]).toMatchObject({ name: "postgresql", health: "healthy", nodeId: "node2", generation: 56, ready: true, url: "" });
+  server.stop();
+});

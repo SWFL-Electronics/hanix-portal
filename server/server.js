@@ -111,13 +111,16 @@ export async function registryApps(
         const observed = assignment && records.get(`/hanix/v1/nodes/${assignment.node_id}/apps/${app.instanceId}`);
         const status = records.get(`/hanix/v1/apps/${app.instanceId}/status`);
         const domain = app.web?.domain;
+        const requiresRoute = app.web?.enable === true && app.web?.serveVip === true;
         const route = (records.get("/hanix/v1/routes/current")?.routes ?? []).find((entry) => entry.instanceId === app.instanceId);
         const ready = Boolean(
-          route && assignment?.desiredState === "running" &&
+          (!requiresRoute || route) && assignment?.desiredState === "running" &&
           observed?.status === "healthy" && observed?.ready &&
-          route.generation === assignment.generation &&
-          route.specDigest === assignment.specDigest &&
-          route.expiresAt > Date.now() / 1000 &&
+          (!requiresRoute || (
+            route.generation === assignment.generation &&
+            route.specDigest === assignment.specDigest &&
+            route.expiresAt > Date.now() / 1000
+          )) &&
           observed.sessionId === assignment.session_id &&
           observed.generation === assignment.generation &&
           observed.specDigest === assignment.specDigest

@@ -49,8 +49,13 @@ export class IdentityStore {
   async bootstrap() {
     if (this.database.query("SELECT 1 FROM users LIMIT 1").get()) return;
     if (process.env.HANIX_PORTAL_BOOTSTRAP !== "true") return;
-    const hash = await Bun.password.hash("admin", { algorithm: "argon2id" });
-    this.database.query("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'administrator')").run("admin", hash);
+    const passwordFile = process.env.HANIX_PORTAL_BOOTSTRAP_PASSWORD_FILE
+      ?? (process.env.CREDENTIALS_DIRECTORY ? `${process.env.CREDENTIALS_DIRECTORY}/hanix-bootstrap-password` : null);
+    if (!passwordFile) throw new Error("portal bootstrap requires a password credential file");
+    const password = (await Bun.file(passwordFile).text()).trim();
+    if (password.length < 16) throw new Error("portal bootstrap password must contain at least 16 characters");
+    const hash = await Bun.password.hash(password, { algorithm: "argon2id" });
+    this.database.query("INSERT INTO users (username, password_hash, role, must_change) VALUES (?, ?, 'administrator', 0)").run("admin", hash);
     this.database.query("INSERT INTO groups (name, role) VALUES ('administrators', 'administrator')").run();
     this.database.query("INSERT INTO memberships (user_id, group_id) SELECT users.id, groups.id FROM users, groups WHERE users.username = 'admin' AND groups.name = 'administrators'").run();
   }

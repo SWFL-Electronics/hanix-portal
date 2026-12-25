@@ -11,7 +11,8 @@ in {
     group = lib.mkOption { type = lib.types.str; default = "hanix-portal"; };
     oidcSecretFile = lib.mkOption { type = lib.types.nullOr lib.types.path; default = "/run/secrets/hanix-portal-oidc-client-secret"; };
     publicOrigin = lib.mkOption { type = lib.types.nullOr lib.types.str; default = "https://hanix.mossmsp.com"; description = "Trusted public origin used for reverse-proxy request validation."; };
-    bootstrap = lib.mkOption { type = lib.types.bool; default = false; description = "Enable one-time admin/admin bootstrap for an isolated trusted install."; };
+    bootstrap = lib.mkOption { type = lib.types.bool; default = false; description = "Create the initial portal administrator from a protected password credential."; };
+    bootstrapPasswordFile = lib.mkOption { type = lib.types.nullOr lib.types.path; default = null; description = "Protected password file used only when creating the initial portal administrator."; };
   };
   config = lib.mkIf settings.enabled {
     users.groups.${settings.group} = { gid = 992; };
@@ -30,7 +31,6 @@ in {
           "HANIX_PORTAL_ENDPOINTS=${lib.concatStringsSep "," settings.endpoints}"
           "HANIX_PORTAL_DB=${settings.databasePath}"
           "HANIX_PORTAL_BOOTSTRAP=${if settings.bootstrap then "true" else "false"}"
-          "HANIX_PORTAL_PASSWORD_FILE=/var/lib/hanix-portal/password.hash"
         ] ++ lib.optional (settings.publicOrigin != null) "HANIX_PORTAL_PUBLIC_ORIGIN=${settings.publicOrigin}";
         User = settings.user;
         Group = settings.group;
@@ -39,12 +39,14 @@ in {
         ProtectSystem = "strict";
         ProtectHome = true;
         ReadWritePaths = [ (builtins.dirOf settings.databasePath) ];
-        LoadCredential = lib.optional (settings.oidcSecretFile != null) "hanix-oidc:${settings.oidcSecretFile}";
+        LoadCredential = lib.optionals (settings.oidcSecretFile != null) [ "hanix-oidc:${settings.oidcSecretFile}" ]
+          ++ lib.optionals (settings.bootstrapPasswordFile != null) [ "hanix-bootstrap-password:${settings.bootstrapPasswordFile}" ];
       };
     };
     assertions = [
       { assertion = !settings.enabled || settings.package != null; message = "enabled HaNix Portal requires its package"; }
       { assertion = !settings.enabled || settings.tokenFile != null; message = "enabled HaNix Portal requires its token file"; }
+      { assertion = !settings.bootstrap || settings.bootstrapPasswordFile != null; message = "portal bootstrap requires a protected password file"; }
     ];
   };
 }

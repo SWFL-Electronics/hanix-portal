@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { unlinkSync } from "node:fs";
+import { mkdtempSync, unlinkSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "../server/server.js";
 import { IdentityStore } from "../server/auth.js";
 
@@ -41,19 +43,27 @@ test("serves health and portal shell", async () => {
   }
 });
 
-test("bootstraps admin and requires password change", async () => {
+test("bootstraps admin from a protected password credential", async () => {
   process.env.HANIX_PORTAL_PORT = "0";
   process.env.HANIX_PORTAL_BOOTSTRAP = "true";
+  const directory = mkdtempSync(join(tmpdir(), "hanix-portal-bootstrap-"));
+  const passwordFile = join(directory, "password");
+  const databasePath = join(directory, "portal.db");
+  writeFileSync(passwordFile, "secure-portal-bootstrap-test-password");
+  process.env.HANIX_PORTAL_BOOTSTRAP_PASSWORD_FILE = passwordFile;
+  process.env.HANIX_PORTAL_DB = databasePath;
   const server = await createServer();
   try {
-    const response = await fetch(`http://localhost:${server.port}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin" }) });
-    expect(response.status).toBe(200);
-    expect((await response.json()).mustChange).toBe(true);
-    const cookie = response.headers.get("set-cookie").split(";", 1)[0];
+    const denied = await fetch(`http://localhost:${server.port}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin" }) });
+    expect(denied.status).toBe(401);
+    const identity = new IdentityStore(databasePath);
+    const result = await identity.login("admin", "secure-portal-bootstrap-test-password");
+    expect(result).not.toBeNull();
+    expect(result.mustChange).toBe(false);
+    identity.database.close();
+    const cookie = `hanix_session=${result.token}`;
     const users = await fetch(`http://localhost:${server.port}/api/admin/users`, { headers: { cookie } });
-    expect(users.status).toBe(403);
-    const changed = await fetch(`http://localhost:${server.port}/api/password`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ password: "a-secure-test-password" }) });
-    expect(changed.status).toBe(200);
+    expect(users.status).toBe(200);
     expect((await fetch(`http://localhost:${server.port}/api/apps/999/frame`, { headers: { cookie } })).status).toBe(403);
     const crossOrigin = await fetch(`http://localhost:${server.port}/api/admin/groups`, { method: "POST", headers: { cookie, origin: "https://attacker.invalid", "content-type": "application/json" }, body: JSON.stringify({ name: "blocked", role: "viewer" }) });
     expect(crossOrigin.status).toBe(403);
@@ -90,5 +100,8 @@ test("bootstraps admin and requires password change", async () => {
   } finally {
     server.stop();
     delete process.env.HANIX_PORTAL_BOOTSTRAP;
+    delete process.env.HANIX_PORTAL_BOOTSTRAP_PASSWORD_FILE;
+    delete process.env.HANIX_PORTAL_DB;
+    rmSync(directory, { recursive: true, force: true });
   }
 });

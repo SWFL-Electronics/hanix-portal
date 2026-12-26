@@ -80,6 +80,35 @@ test("imports legacy SQLite data once without changing its source", async () => 
   }
 });
 
+test("consumes one-time OIDC state across Portal instances", async () => {
+  const { name, url } = await createDatabase();
+  const first = new PortalStore(url, join(tmpdir(), "missing-oidc-legacy.db"));
+  const second = new PortalStore(url, join(tmpdir(), "missing-oidc-legacy.db"));
+  try {
+    await first.initialize();
+    await second.initialize();
+    const [provider] = await first.database`INSERT INTO providers (name, issuer, client_id, redirect_uri, secret_ref, enabled) VALUES ('oidc-test', 'https://identity.example.test', 'portal-test', 'https://portal.example.test/api/oidc/callback', 'oidc-test-secret-reference', true) RETURNING id`;
+    const transaction = {
+      providerId: Number(provider.id),
+      verifier: "v".repeat(43),
+      nonce: "n".repeat(43),
+      expiresAt: Date.now() + 60_000,
+    };
+    const state = "s".repeat(43);
+    await first.createOidcTransaction(state, transaction);
+    expect(await second.consumeOidcTransaction(state)).toEqual(transaction);
+    expect(await first.consumeOidcTransaction(state)).toBeNull();
+
+    const expiredState = "e".repeat(43);
+    await first.createOidcTransaction(expiredState, { ...transaction, expiresAt: Date.now() - 1 });
+    expect(await second.consumeOidcTransaction(expiredState)).toBeNull();
+  } finally {
+    await first.close();
+    await second.close();
+    await dropDatabase(name);
+  }
+});
+
 test("persists user-owned workspaces and preferences through server restart", async () => {
   const { name, url } = await createDatabase();
   const directory = mkdtempSync(join(tmpdir(), "hanix-portal-server-"));

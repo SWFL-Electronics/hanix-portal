@@ -1,6 +1,7 @@
 import postgres from "postgres";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 const roles = ["administrator", "operator", "viewer"];
 const widgetTypes = ["clock", "rss", "notifications", "calendar", "grafana"];
@@ -58,6 +59,11 @@ export class PortalStore {
       client_id text NOT NULL, redirect_uri text NOT NULL, secret_ref text NOT NULL,
       enabled boolean NOT NULL DEFAULT false
     )`;
+    await this.database`CREATE TABLE IF NOT EXISTS oidc_transactions (
+      state_hash text PRIMARY KEY, provider_id bigint NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+      verifier text NOT NULL, nonce text NOT NULL, expires_at bigint NOT NULL
+    )`;
+    await this.database`CREATE INDEX IF NOT EXISTS oidc_transactions_expiry_idx ON oidc_transactions (expires_at)`;
     await this.database`CREATE TABLE IF NOT EXISTS external_identities (
       issuer text NOT NULL, subject text NOT NULL,
       user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -338,6 +344,24 @@ export class PortalStore {
 
   /** Return one enabled OIDC provider. */
   async provider(id) { const [row] = await this.database`SELECT id, name, issuer, client_id, redirect_uri, secret_ref, enabled FROM providers WHERE id = ${id} AND enabled`; return row ?? null; }
+
+  /** Store one short-lived OIDC handoff for any active Portal instance. */
+  async createOidcTransaction(state, transaction) {
+    if (typeof state !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(state)) throw new Error("OIDC state is invalid");
+    if (!Number.isSafeInteger(transaction.providerId) || transaction.providerId < 1 || typeof transaction.verifier !== "string" || typeof transaction.nonce !== "string" || !Number.isSafeInteger(transaction.expiresAt)) throw new Error("OIDC transaction is invalid");
+    const stateHash = createHash("sha256").update(state).digest("hex");
+    await this.database`DELETE FROM oidc_transactions WHERE expires_at <= ${Date.now()}`;
+    await this.database`INSERT INTO oidc_transactions (state_hash, provider_id, verifier, nonce, expires_at) VALUES (${stateHash}, ${transaction.providerId}, ${transaction.verifier}, ${transaction.nonce}, ${transaction.expiresAt})`;
+  }
+
+  /** Consume one OIDC handoff atomically and reject expired state. */
+  async consumeOidcTransaction(state) {
+    if (typeof state !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
+    const stateHash = createHash("sha256").update(state).digest("hex");
+    const [row] = await this.database`DELETE FROM oidc_transactions WHERE state_hash = ${stateHash} RETURNING provider_id, verifier, nonce, expires_at`;
+    if (!row || Number(row.expires_at) <= Date.now()) return null;
+    return { providerId: Number(row.provider_id), verifier: row.verifier, nonce: row.nonce, expiresAt: Number(row.expires_at) };
+  }
 
   /** Validate and upsert non-secret OIDC provider settings. */
   async saveProvider(provider) {

@@ -7,7 +7,6 @@ import { readCalendar, readFeed } from "./widgets.js";
 const root = new URL("../dist/", import.meta.url);
 const endpoints = (process.env.HANIX_PORTAL_ENDPOINTS ?? "127.0.0.1").split(",");
 const history = [];
-const oidcStates = new Map();
 
 function randomValue() {
   const bytes = new Uint8Array(32);
@@ -183,17 +182,16 @@ export async function createServer() {
         const nonce = randomValue();
         const verifier = randomValue();
         const challenge = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-        oidcStates.set(state, { providerId: provider.id, verifier, nonce, expiresAt: Date.now() + 300000 });
         try {
           const discovery = await (await fetch(`${provider.issuer}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(5000) })).json();
           const authorize = new URL(discovery.authorization_endpoint);
           authorize.search = new URLSearchParams({ response_type: "code", client_id: provider.client_id, redirect_uri: provider.redirect_uri, scope: "openid profile email", state, nonce, code_challenge: challenge, code_challenge_method: "S256" }).toString();
+          await identity.createOidcTransaction(state, { providerId: Number(provider.id), verifier, nonce, expiresAt: Date.now() + 300000 });
           return Response.redirect(authorize);
         } catch { return new Response("OIDC provider unavailable", { status: 503 }); }
       }
       if (url.pathname === "/api/oidc/callback" && request.method === "GET") {
-        const state = oidcStates.get(url.searchParams.get("state"));
-        oidcStates.delete(url.searchParams.get("state"));
+        const state = await identity.consumeOidcTransaction(url.searchParams.get("state"));
         if (!state || state.expiresAt < Date.now() || !url.searchParams.get("code")) return new Response("OIDC sign-in expired or failed", { status: 400 });
         const provider = await identity.provider(state.providerId);
           const secret = provider && (process.env[provider.secret_ref] ?? (provider.secret_ref.startsWith("file:") ? await Bun.file(provider.secret_ref.slice(5)).text() : null))?.trim();

@@ -629,11 +629,21 @@ function startShell(user) {
       pane.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", async () => {
         const layout = [...selectedWorkspace.layout]; const current = layout[index]; const action = button.dataset.action;
         if (action === "remove") layout.splice(index, 1);
-        if (action === "up" && index > 0) [layout[index - 1], layout[index]] = [layout[index], layout[index - 1]];
-        if (action === "down" && index < layout.length - 1) [layout[index + 1], layout[index]] = [layout[index], layout[index + 1]];
+        if (action === "up" && index > 0) {
+          const previous = layout[index - 1];
+          [previous.x, current.x] = [current.x, previous.x];
+          [previous.y, current.y] = [current.y, previous.y];
+          [layout[index - 1], layout[index]] = [current, previous];
+        }
+        if (action === "down" && index < layout.length - 1) {
+          const next = layout[index + 1];
+          [next.x, current.x] = [current.x, next.x];
+          [next.y, current.y] = [current.y, next.y];
+          [layout[index + 1], layout[index]] = [current, next];
+        }
         if (action === "smaller") { current.w = Math.max(1, current.w - 1); current.h = Math.max(1, current.h - 1); }
         if (action === "larger") { current.w = Math.min(12 - current.x, current.w + 1); current.h = Math.min(12, current.h + 1); }
-        if (["remove", "up", "down"].includes(action)) layout.forEach((item, slot) => { item.x = (slot % 2) * 6; item.y = Math.floor(slot / 2) * 4; });
+        if (["up", "down"].includes(action)) layout.forEach((item) => { item.w = Math.min(item.w, 12 - item.x); item.h = Math.min(item.h, 12 - item.y); });
         if (action === "minimize") current.minimized = !current.minimized;
         if (action === "maximize") current.maximized = !current.maximized;
         await saveWorkspace({ layout });

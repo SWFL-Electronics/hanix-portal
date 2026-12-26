@@ -1,6 +1,6 @@
 {
   "name": "hanix-portal",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "type": "module",
   "scripts": {
     "build": "bun build web/main.js --outdir dist --minify",

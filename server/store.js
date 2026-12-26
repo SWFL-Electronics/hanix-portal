@@ -430,7 +430,12 @@ export class PortalStore {
       if (!group) throw new Error("workspace folder not found");
     }
     const name = input.name === undefined ? current.name : validateName(input.name, "workspace");
-    const order = validateOrder(input.sortOrder, current.sortOrder);
+    const groupChanged = String(groupId ?? "") !== String(current.groupId ?? "");
+    let order = validateOrder(input.sortOrder, current.sortOrder);
+    if (input.sortOrder === undefined && groupChanged) {
+      const [{ nextOrder }] = await this.database`SELECT COALESCE(MAX(sort_order) + 1, 0)::integer AS "nextOrder" FROM workspaces WHERE user_id = ${userId} AND group_id IS NOT DISTINCT FROM ${groupId}`;
+      order = nextOrder;
+    }
     const layout = input.layout === undefined ? current.layout : validateLayout(input.layout);
     const [updated] = await this.database`UPDATE workspaces SET group_id = ${groupId}, name = ${name}, sort_order = ${order}, layout = ${this.database.json(layout)}, updated_at = now() WHERE user_id = ${userId} AND id = ${id} RETURNING id, group_id AS "groupId", name, sort_order AS "sortOrder", layout, updated_at AS "updatedAt"`;
     return updated;

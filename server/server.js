@@ -303,9 +303,11 @@ export async function createServer() {
         if (!session || session.must_change) return Response.json({ error: "authentication required" }, { status: 401 });
         try {
           const id = Number(url.pathname.split("/").pop());
-          if (request.method === "DELETE") await identity.deleteWorkspace(session.id, id);
-          else await identity.updateWorkspace(session.id, id, await request.json());
-          return Response.json({ status: request.method === "DELETE" ? "deleted" : "updated" });
+          if (request.method === "DELETE") {
+            await identity.deleteWorkspace(session.id, id);
+            return Response.json({ status: "deleted" });
+          }
+          return Response.json(await identity.updateWorkspace(session.id, id, await request.json()));
         } catch (error) { const status = /not found/.test(error.message) ? 404 : 400; return Response.json({ error: error.message }, { status }); }
       }
       if (url.pathname === "/api/admin/users" && request.method === "GET") {

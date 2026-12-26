@@ -148,6 +148,13 @@ test("persists user-owned workspaces and preferences through server restart", as
     const workspace = await workspaceResponse.json();
     const savedLayout = [{ ...layout[0], config: {}, minimized: false, maximized: false }];
     expect(workspace.layout).toEqual(savedLayout);
+    const unfiledResponse = await fetch(`${base}/api/workspaces`, { method: "POST", headers, body: JSON.stringify({ name: "Side workspace", layout: [] }) });
+    expect(unfiledResponse.status).toBe(201);
+    const unfiledWorkspace = await unfiledResponse.json();
+    const filedResponse = await fetch(`${base}/api/workspaces/${unfiledWorkspace.id}`, { method: "PATCH", headers, body: JSON.stringify({ groupId: group.id }) });
+    expect((await filedResponse.json())).toMatchObject({ id: unfiledWorkspace.id, groupId: group.id, sortOrder: 1 });
+    const earlierResponse = await fetch(`${base}/api/workspaces/${unfiledWorkspace.id}`, { method: "PATCH", headers, body: JSON.stringify({ sortOrder: 0 }) });
+    expect((await earlierResponse.json())).toMatchObject({ id: unfiledWorkspace.id, groupId: group.id, sortOrder: 0 });
     const oversized = await fetch(`${base}/api/workspaces/${workspace.id}`, { method: "PATCH", headers, body: JSON.stringify({ layout: Array.from({ length: 17 }, (_, index) => ({ id: `clock-${index}`, type: "widget", widgetType: "clock", x: 0, y: 0, w: 1, h: 1 })) }) });
     expect(oversized.status).toBe(400);
 

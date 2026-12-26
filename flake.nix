@@ -12,7 +12,7 @@
     in {
       packages.${system}.default = pkgs.stdenvNoCC.mkDerivation {
         pname = "hanix-portal";
-        version = "0.3.1";
+        version = "0.3.2";
         src = ./.;
         nativeBuildInputs = [ pkgs.bun ];
         buildPhase = ''
@@ -37,7 +37,7 @@
         schemaVersion = 1;
         appId = "hanix.portal";
         instanceId = "hanix-portal";
-        version = "0.3.1";
+        version = "0.3.2";
         systems = [ "x86_64-linux" ];
         capabilities = { web = true; sso = false; storage = true; vip = true; };
         module = self.nixosModules.default;

@@ -74,7 +74,7 @@ function formatBytes(value) {
 }
 
 function startShell(user) {
-  app.innerHTML = `<aside class="sidebar"><div class="brand"><span>H</span><strong>HaNix</strong><button id="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div><nav aria-label="Primary navigation"><button class="active" data-view="home" title="Home">⌂ <span>Home</span></button><div class="nav-children"><button id="home-apps-toggle" aria-expanded="false" aria-controls="home-app-list" title="Applications">▣ <span>Applications</span></button><div id="home-app-list" hidden></div></div><button data-view="workspaces" title="Workspaces">▦ <span>Workspaces</span></button><div id="workspace-nav" class="workspace-nav"></div><button data-view="status" title="Cluster status">◫ <span>Cluster status</span></button>${user.role === "administrator" ? '<button data-view="admin" title="Administration">⚙ <span>Administration</span></button>' : ""}</nav><div class="account"><button id="theme" aria-label="Toggle theme" title="Toggle theme">◐ <span>Theme</span></button><button id="profile" aria-label="Open profile" title="Open profile">◯ <span>${user.username}</span></button><button id="logout" aria-label="Sign out" title="Sign out">↪ <span>Sign out</span></button></div></aside><main class="workspace"><section id="view"></section><section id="apps" hidden></section></main>`;
+  app.innerHTML = `<aside class="sidebar"><div class="brand"><span>H</span><strong>HaNix</strong><button id="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div><nav aria-label="Primary navigation"><div class="home-navigation"><button class="active" data-view="home" title="Home">⌂ <span>Home</span></button><button id="home-apps-toggle" aria-expanded="false" aria-controls="home-app-list" aria-label="Expand authorized apps" title="Expand authorized apps">▾</button></div><div id="home-app-list" hidden></div><button data-view="workspaces" title="Workspaces">▦ <span>Workspaces</span></button><div id="workspace-nav" class="workspace-nav"></div><button data-view="status" title="Cluster status">◫ <span>Cluster status</span></button>${user.role === "administrator" ? '<button data-view="admin" title="Administration">⚙ <span>Administration</span></button>' : ""}</nav><div class="account"><button id="theme" aria-label="Toggle theme" title="Toggle theme">◐ <span>Theme</span></button><button id="profile" aria-label="Open profile" title="Open profile">◯ <span>${user.username}</span></button><button id="logout" aria-label="Sign out" title="Sign out">↪ <span>Sign out</span></button></div></aside><main class="workspace"><section id="view"></section><section id="apps" hidden></section></main>`;
   const view = document.querySelector("#view");
   const apps = document.querySelector("#apps");
   const opened = new Map();
@@ -407,8 +407,17 @@ function startShell(user) {
   });
   document.querySelector("#home-apps-toggle").addEventListener("click", (event) => {
     const list = document.querySelector("#home-app-list");
-    list.hidden = !list.hidden;
-    event.currentTarget.setAttribute("aria-expanded", String(!list.hidden));
+    const expanded = list.hidden;
+    list.hidden = !expanded;
+    event.currentTarget.setAttribute("aria-expanded", String(expanded));
+    event.currentTarget.setAttribute(
+      "aria-label",
+      expanded ? "Collapse authorized apps" : "Expand authorized apps",
+    );
+    event.currentTarget.title = expanded
+      ? "Collapse authorized apps"
+      : "Expand authorized apps";
+    event.currentTarget.textContent = expanded ? "▴" : "▾";
   });
   document.querySelector("#view").addEventListener("change", async (event) => {
     if (event.target.id !== "home-layout") return;

@@ -5,22 +5,29 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
+      postgresModule = builtins.fetchTarball {
+        url = "https://registry.npmjs.org/postgres/-/postgres-4.3.0.tgz";
+        sha256 = "1lk4fyn8cka3gi7fywmg30hav95gf5lgcjwzl765avqgj377175p";
+      };
     in {
       packages.${system}.default = pkgs.stdenvNoCC.mkDerivation {
         pname = "hanix-portal";
-        version = "0.2.0";
+        version = "0.3.0";
         src = ./.;
         nativeBuildInputs = [ pkgs.bun ];
         buildPhase = ''
+          mkdir -p node_modules/postgres
+          cp -r ${postgresModule}/. node_modules/postgres/
           bun build web/main.js --outdir dist --minify
+          bun build server/server.js --target=bun --packages=bundle --outfile dist/server.js
         '';
         installPhase = ''
-          mkdir -p $out/lib/hanix-portal $out/bin
-          cp -r dist server package.json bun.lock $out/lib/hanix-portal/
+          mkdir -p $out/lib/hanix-portal/dist $out/bin
+          cp -r dist $out/lib/hanix-portal/
           cp web/index.html web/theme.css $out/lib/hanix-portal/dist/
           cat > $out/bin/hanix-portal <<EOF
           #!${pkgs.bash}/bin/bash
-          exec ${pkgs.bun}/bin/bun $out/lib/hanix-portal/server/server.js "\$@"
+          exec ${pkgs.bun}/bin/bun $out/lib/hanix-portal/dist/server.js "\$@"
           EOF
           chmod +x $out/bin/hanix-portal
         '';
@@ -30,7 +37,7 @@
         schemaVersion = 1;
         appId = "hanix.portal";
         instanceId = "hanix-portal";
-        version = "0.2.0";
+        version = "0.3.0";
         systems = [ "x86_64-linux" ];
         capabilities = { web = true; sso = false; storage = true; vip = true; };
         module = self.nixosModules.default;
@@ -43,12 +50,13 @@
         startupTimeout = 30;
         shutdownTimeout = 30;
         resources = { cpuShares = 100; memoryBytes = 134217728; };
-        dependencies = [ ];
+        dependencies = [ "postgresql" ];
         storage = [ "/srv/hanix/apps/hanix-portal" ];
       };
       checks.${system}.package = pkgs.runCommand "hanix-portal-package" { } ''
-        test -e ${./server/server.js}
-        test -e ${./bun.lock}
+        test -x ${self.packages.${system}.default}/bin/hanix-portal
+        test -s ${self.packages.${system}.default}/lib/hanix-portal/dist/server.js
+        test -s ${self.packages.${system}.default}/lib/hanix-portal/dist/main.js
         touch $out
       '';
     };

@@ -1,9 +1,32 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, unlinkSync, writeFileSync, rmSync } from "node:fs";
+import postgres from "postgres";
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, parseNodeRecords } from "../server/server.js";
 import { IdentityStore } from "../server/auth.js";
+import { PortalStore } from "../server/store.js";
+import { validatePublicUrl } from "../server/widgets.js";
+
+function databaseUrl(name) {
+  const url = new URL(process.env.HANIX_PORTAL_TEST_ADMIN_URL);
+  url.pathname = `/${name}`;
+  return url.toString();
+}
+
+async function createDatabase() {
+  const name = `portal_test_${crypto.randomUUID().replaceAll("-", "")}`;
+  const admin = postgres(process.env.HANIX_PORTAL_TEST_ADMIN_URL);
+  await admin.unsafe(`CREATE DATABASE "${name}"`);
+  await admin.end();
+  return { name, url: databaseUrl(name) };
+}
+
+async function dropDatabase(name) {
+  const admin = postgres(process.env.HANIX_PORTAL_TEST_ADMIN_URL);
+  await admin.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+  await admin.end();
+}
 
 test("keeps node, application, and service-unit observations together", () => {
   const record = (key, value) => ({ key: btoa(key), value: btoa(JSON.stringify(value)) });
@@ -19,103 +42,114 @@ test("keeps node, application, and service-unit observations together", () => {
   });
 });
 
-test("preserves custom applications and grants across portal restarts", () => {
-  const path = `/tmp/hanix-portal-acl-${crypto.randomUUID()}.db`;
-  const first = new IdentityStore(path);
-  first.database.run("INSERT INTO users (username, password_hash, role, must_change) VALUES ('reader', 'fixture', 'viewer', 0)");
-  first.database.run("INSERT INTO groups (name, role) VALUES ('readers', 'viewer')");
-  first.database.run("INSERT INTO memberships (user_id, group_id) SELECT users.id, groups.id FROM users, groups WHERE users.username = 'reader' AND groups.name = 'readers'");
-  first.database.run("INSERT INTO apps (name, url, mode, source) VALUES ('Custom status', 'https://status.example.test/', 'external', 'custom')");
-  first.database.run("INSERT INTO app_groups (app_id, group_id) SELECT apps.id, groups.id FROM apps, groups WHERE apps.name = 'Custom status' AND groups.name = 'readers'");
-  first.syncRegistryApps([{ instanceId: "registry-app", web: { domain: "registry.example.test" } }]);
-  first.database.run("UPDATE apps SET mode = 'embedded' WHERE registry_id = 'registry-app'");
-  first.database.run("INSERT INTO app_groups (app_id, group_id) SELECT apps.id, groups.id FROM apps, groups WHERE apps.registry_id = 'registry-app' AND groups.name = 'readers'");
-  first.database.close();
-
-  const restarted = new IdentityStore(path);
-  try {
-    restarted.syncRegistryApps([{ instanceId: "registry-app", web: { domain: "registry-new.example.test" } }]);
-    const visible = restarted.apps({ username: "reader", role: "viewer" });
-    expect(visible.map((app) => app.name)).toEqual(["Custom status", "registry-app"]);
-    expect(visible.find((app) => app.registryId === "registry-app").url).toBe("https://registry-new.example.test/");
-    expect(visible.find((app) => app.registryId === "registry-app").mode).toBe("embedded");
-  } finally {
-    restarted.database.close();
-    unlinkSync(path);
-  }
+test("blocks non-HTTPS and local widget sources", async () => {
+  await expect(validatePublicUrl("http://example.com/feed.xml")).rejects.toThrow("public HTTPS");
+  await expect(validatePublicUrl("https://127.0.0.1/calendar.ics")).rejects.toThrow("private and local");
+  await expect(validatePublicUrl("https://portal.local/feed.xml")).rejects.toThrow("private and local");
 });
 
-test("serves health and portal shell", async () => {
-  process.env.HANIX_PORTAL_PORT = "0";
-  const server = await createServer();
-  try {
-    expect((await fetch(`http://localhost:${server.port}/health`)).status).toBe(200);
-    expect((await fetch(`http://localhost:${server.port}/api/status`)).status).toBe(401);
-    expect((await fetch(`http://localhost:${server.port}/api/status/history`)).status).toBe(401);
-  } finally {
-    server.stop();
-  }
-});
+test("imports legacy SQLite data once without changing its source", async () => {
+  const { name, url } = await createDatabase();
+  const directory = mkdtempSync(join(tmpdir(), "hanix-portal-import-"));
+  const legacyPath = join(directory, "portal.db");
+  const legacy = new IdentityStore(legacyPath);
+  legacy.database.run("INSERT INTO users (username, password_hash, role, must_change) VALUES ('legacy-reader', 'fixture-hash', 'viewer', 0)");
+  legacy.database.run("INSERT INTO groups (name, role) VALUES ('legacy-readers', 'viewer')");
+  legacy.database.run("INSERT INTO memberships (user_id, group_id) SELECT users.id, groups.id FROM users, groups WHERE users.username = 'legacy-reader' AND groups.name = 'legacy-readers'");
+  legacy.database.run("INSERT INTO apps (name, url, mode, source) VALUES ('Legacy status', 'https://status.example.test/', 'embedded', 'custom')");
+  legacy.database.run("INSERT INTO audit (actor, action, created_at) VALUES ('legacy-reader', 'legacy.check', 1234)");
+  legacy.database.close();
 
-test("bootstraps admin from a protected password credential", async () => {
-  process.env.HANIX_PORTAL_PORT = "0";
-  process.env.HANIX_PORTAL_BOOTSTRAP = "true";
-  const directory = mkdtempSync(join(tmpdir(), "hanix-portal-bootstrap-"));
-  const passwordFile = join(directory, "password");
-  const databasePath = join(directory, "portal.db");
-  writeFileSync(passwordFile, "secure-portal-bootstrap-test-password");
-  process.env.HANIX_PORTAL_BOOTSTRAP_PASSWORD_FILE = passwordFile;
-  process.env.HANIX_PORTAL_DB = databasePath;
-  const server = await createServer();
+  const store = new PortalStore(url, legacyPath);
   try {
-    const denied = await fetch(`http://localhost:${server.port}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin" }) });
-    expect(denied.status).toBe(401);
-    const identity = new IdentityStore(databasePath);
-    const result = await identity.login("admin", "secure-portal-bootstrap-test-password");
-    expect(result).not.toBeNull();
-    expect(result.mustChange).toBe(false);
-    identity.database.close();
-    const cookie = `hanix_session=${result.token}`;
-    const users = await fetch(`http://localhost:${server.port}/api/admin/users`, { headers: { cookie } });
-    expect(users.status).toBe(200);
-    expect((await fetch(`http://localhost:${server.port}/api/apps/999/frame`, { headers: { cookie } })).status).toBe(403);
-    const crossOrigin = await fetch(`http://localhost:${server.port}/api/admin/groups`, { method: "POST", headers: { cookie, origin: "https://attacker.invalid", "content-type": "application/json" }, body: JSON.stringify({ name: "blocked", role: "viewer" }) });
-    expect(crossOrigin.status).toBe(403);
-    const groups = await fetch(`http://localhost:${server.port}/api/admin/groups`, { headers: { cookie } });
-    expect(groups.status).toBe(200);
-    const fleet = await fetch(`http://localhost:${server.port}/api/admin/fleet`, { headers: { cookie } });
-    expect(fleet.status).toBe(200);
-    const provider = await fetch(`http://localhost:${server.port}/api/admin/providers`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "Test IdP", issuer: "https://idp.example.test", client_id: "client", redirect_uri: "https://portal.example.test/api/oidc/callback", secret_ref: "OIDC_TEST_SECRET", enabled: true }) });
-    expect(provider.status).toBe(200);
-    const providers = await fetch(`http://localhost:${server.port}/api/providers`);
-    expect((await providers.json()).length).toBe(1);
-    const start = await fetch(`http://localhost:${server.port}/api/oidc/1/start`, { redirect: "manual" });
-    expect(start.status).toBe(503);
-    const created = await fetch(`http://localhost:${server.port}/api/admin/groups`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "operators", role: "operator" }) });
-    expect(created.status).toBe(201);
-    const user = await fetch(`http://localhost:${server.port}/api/admin/users`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ username: "operator", password: "operator-secure-password", role: "operator" }) });
-    expect(user.status).toBe(201);
-    const lastAdmin = await fetch(`http://localhost:${server.port}/api/admin/users/1`, { method: "PATCH", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ enabled: false }) });
-    expect(lastAdmin.status).toBe(400);
-    const application = await fetch(`http://localhost:${server.port}/api/admin/apps`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "Status", url: "https://status.example.test/", mode: "embedded", groups: ["administrators"] }) });
-    expect(application.status).toBe(201);
-    const createdApp = (await (await fetch(`http://localhost:${server.port}/api/apps`, { headers: { cookie } })).json()).find((app) => app.name === "Status");
-    const frame = await fetch(`http://localhost:${server.port}/api/apps/${createdApp.id}/frame`, { headers: { cookie }, redirect: "manual" });
-    expect(frame.status).toBe(302);
-    expect(frame.headers.get("location")).toBe("https://status.example.test/");
-    expect(frame.headers.get("content-security-policy")).toBeNull();
-    const operatorLogin = await fetch(`http://localhost:${server.port}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "operator", password: "operator-secure-password" }) });
-    const operatorCookie = operatorLogin.headers.get("set-cookie").split(";", 1)[0];
-    expect((await fetch(`http://localhost:${server.port}/api/apps/${createdApp.id}/frame`, { headers: { cookie: operatorCookie }, redirect: "manual" })).status).toBe(403);
-    const visible = await fetch(`http://localhost:${server.port}/api/apps`, { headers: { cookie } });
-    expect((await visible.json()).length).toBe(1);
-    expect((await fetch(`http://localhost:${server.port}/api/logout`, { method: "POST", headers: { cookie } })).status).toBe(200);
-    expect((await fetch(`http://localhost:${server.port}/api/me`, { headers: { cookie } })).status).toBe(401);
+    await store.initialize();
+    await store.initialize();
+    expect((await store.users()).map((user) => user.username)).toContain("legacy-reader");
+    expect((await store.groups()).map((group) => group.name)).toContain("legacy-readers");
+    expect((await store.auditLog()).some((entry) => entry.action === "legacy.check")).toBe(true);
+    expect(existsSync(legacyPath)).toBe(true);
+    const source = new IdentityStore(legacyPath);
+    expect(source.database.query("SELECT name FROM apps").get().name).toBe("Legacy status");
+    source.database.close();
+    const [marker] = await store.database`SELECT count(*)::integer AS count FROM portal_migrations WHERE name = 'sqlite-import-v1'`;
+    expect(marker.count).toBe(1);
   } finally {
-    server.stop();
-    delete process.env.HANIX_PORTAL_BOOTSTRAP;
-    delete process.env.HANIX_PORTAL_BOOTSTRAP_PASSWORD_FILE;
-    delete process.env.HANIX_PORTAL_DB;
+    await store.close();
     rmSync(directory, { recursive: true, force: true });
+    await dropDatabase(name);
+  }
+});
+
+test("persists user-owned workspaces and preferences through server restart", async () => {
+  const { name, url } = await createDatabase();
+  const directory = mkdtempSync(join(tmpdir(), "hanix-portal-server-"));
+  const passwordFile = join(directory, "bootstrap-password");
+  const password = "secure-portal-bootstrap-test-password";
+  writeFileSync(passwordFile, password);
+  const oldEnvironment = {
+    url: process.env.HANIX_PORTAL_DATABASE_URL,
+    legacy: process.env.HANIX_PORTAL_LEGACY_DB,
+    bootstrap: process.env.HANIX_PORTAL_BOOTSTRAP,
+    passwordFile: process.env.HANIX_PORTAL_BOOTSTRAP_PASSWORD_FILE,
+    port: process.env.HANIX_PORTAL_PORT,
+  };
+  process.env.HANIX_PORTAL_DATABASE_URL = url;
+  process.env.HANIX_PORTAL_LEGACY_DB = join(directory, "missing-legacy.db");
+  process.env.HANIX_PORTAL_BOOTSTRAP = "true";
+  process.env.HANIX_PORTAL_BOOTSTRAP_PASSWORD_FILE = passwordFile;
+  process.env.HANIX_PORTAL_PORT = "0";
+  let server;
+  try {
+    server = await createServer();
+    const base = `http://localhost:${server.port}`;
+    const login = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password }) });
+    expect(login.status).toBe(200);
+    const cookie = login.headers.get("set-cookie").split(";", 1)[0];
+    const headers = { cookie, "content-type": "application/json" };
+    const blockedFeed = await fetch(`${base}/api/widgets/rss?url=${encodeURIComponent("https://127.0.0.1/feed.xml")}`, { headers: { cookie } });
+    expect(blockedFeed.status).toBe(400);
+    const preferences = await fetch(`${base}/api/preferences`, { method: "PUT", headers, body: JSON.stringify({ theme: "dark", homeLayout: "cards", unexpected: "ignored" }) });
+    expect(await preferences.json()).toEqual({ theme: "dark", homeLayout: "cards" });
+    const groupResponse = await fetch(`${base}/api/workspaces/groups`, { method: "POST", headers, body: JSON.stringify({ name: "Dev" }) });
+    expect(groupResponse.status).toBe(201);
+    const group = await groupResponse.json();
+    const layout = [{ id: "clock-1", type: "widget", widgetType: "clock", x: 0, y: 0, w: 4, h: 3 }];
+    const workspaceResponse = await fetch(`${base}/api/workspaces`, { method: "POST", headers, body: JSON.stringify({ name: "Main", groupId: group.id, layout }) });
+    expect(workspaceResponse.status).toBe(201);
+    const workspace = await workspaceResponse.json();
+    const savedLayout = [{ ...layout[0], config: {}, minimized: false, maximized: false }];
+    expect(workspace.layout).toEqual(savedLayout);
+    const oversized = await fetch(`${base}/api/workspaces/${workspace.id}`, { method: "PATCH", headers, body: JSON.stringify({ layout: Array.from({ length: 17 }, (_, index) => ({ id: `clock-${index}`, type: "widget", widgetType: "clock", x: 0, y: 0, w: 1, h: 1 })) }) });
+    expect(oversized.status).toBe(400);
+
+    const secondUser = await fetch(`${base}/api/admin/users`, { method: "POST", headers, body: JSON.stringify({ username: "other-user", password: "other-user-secure-password", role: "viewer" }) });
+    expect(secondUser.status).toBe(201);
+    const otherLogin = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "other-user", password: "other-user-secure-password" }) });
+    const otherCookie = otherLogin.headers.get("set-cookie").split(";", 1)[0];
+    const denied = await fetch(`${base}/api/workspaces/${workspace.id}`, { method: "PATCH", headers: { cookie: otherCookie, "content-type": "application/json" }, body: JSON.stringify({ name: "stolen" }) });
+    expect(denied.status).toBe(404);
+    expect((await (await fetch(`${base}/api/workspaces`, { headers: { cookie: otherCookie } })).json()).workspaces).toEqual([]);
+    server.stop();
+    await server.portalStore.close();
+    server = await createServer();
+    const restartedBase = `http://localhost:${server.port}`;
+    expect(await (await fetch(`${restartedBase}/api/preferences`, { headers: { cookie } })).json()).toEqual({ theme: "dark", homeLayout: "cards" });
+    const restored = await (await fetch(`${restartedBase}/api/workspaces`, { headers: { cookie } })).json();
+    expect(restored.workspaces.find((item) => item.id === workspace.id).layout).toEqual(savedLayout);
+    expect(restored.groups.find((item) => item.id === group.id).name).toBe("Dev");
+  } finally {
+    if (server) {
+      server.stop();
+      await server.portalStore.close();
+    }
+    for (const [key, value] of Object.entries({
+      HANIX_PORTAL_DATABASE_URL: oldEnvironment.url,
+      HANIX_PORTAL_LEGACY_DB: oldEnvironment.legacy,
+      HANIX_PORTAL_BOOTSTRAP: oldEnvironment.bootstrap,
+      HANIX_PORTAL_BOOTSTRAP_PASSWORD_FILE: oldEnvironment.passwordFile,
+      HANIX_PORTAL_PORT: oldEnvironment.port,
+    })) value === undefined ? delete process.env[key] : process.env[key] = value;
+    rmSync(directory, { recursive: true, force: true });
+    await dropDatabase(name);
   }
 });

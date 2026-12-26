@@ -6,5 +6,8 @@
     "build": "bun build web/main.js --outdir dist --minify",
     "start": "bun server/server.js",
     "test": "bun test"
+  },
+  "dependencies": {
+    "postgres": "^4.3.0"
   }
 }

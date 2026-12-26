@@ -74,25 +74,40 @@ function formatBytes(value) {
 }
 
 function startShell(user) {
-  app.innerHTML = `<aside class="sidebar"><div class="brand"><span>H</span><strong>HaNix</strong><button id="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div><nav aria-label="Primary navigation"><button class="active" data-view="home" title="Home">⌂ <span>Home</span></button><button data-view="status" title="Cluster status">▦ <span>Cluster status</span></button>${user.role === "administrator" ? '<button data-view="admin" title="Administration">⚙ <span>Administration</span></button>' : ""}<div id="apps-nav"></div></nav><div class="account"><button id="theme" aria-label="Toggle theme" title="Toggle theme">◐ <span>Theme</span></button><button id="profile" aria-label="Open profile" title="Open profile">◯ <span>${user.username}</span></button><button id="logout" aria-label="Sign out" title="Sign out">↪ <span>Sign out</span></button></div></aside><main class="workspace"><section id="view"></section><section id="apps" hidden></section></main>`;
+  app.innerHTML = `<aside class="sidebar"><div class="brand"><span>H</span><strong>HaNix</strong><button id="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div><nav aria-label="Primary navigation"><button class="active" data-view="home" title="Home">⌂ <span>Home</span></button><div class="nav-children"><button id="home-apps-toggle" aria-expanded="false" aria-controls="home-app-list" title="Applications">▣ <span>Applications</span></button><div id="home-app-list" hidden></div></div><button data-view="workspaces" title="Workspaces">▦ <span>Workspaces</span></button><div id="workspace-nav" class="workspace-nav"></div><button data-view="status" title="Cluster status">◫ <span>Cluster status</span></button>${user.role === "administrator" ? '<button data-view="admin" title="Administration">⚙ <span>Administration</span></button>' : ""}</nav><div class="account"><button id="theme" aria-label="Toggle theme" title="Toggle theme">◐ <span>Theme</span></button><button id="profile" aria-label="Open profile" title="Open profile">◯ <span>${user.username}</span></button><button id="logout" aria-label="Sign out" title="Sign out">↪ <span>Sign out</span></button></div></aside><main class="workspace"><section id="view"></section><section id="apps" hidden></section></main>`;
   const view = document.querySelector("#view");
   const apps = document.querySelector("#apps");
   const opened = new Map();
+  let workspaceState = { groups: [], workspaces: [] };
+  let workspaceLoadSequence = 0;
+  let selectedWorkspace = null;
+  let preferences = {};
+  let applicationDirectory = [];
+  const collapsedFolders = new Set();
+  const widgetTimer = setInterval(() => document.querySelectorAll("[data-widget-clock]").forEach((target) => { target.textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }); }), 1000);
+  window.addEventListener("pagehide", () => clearInterval(widgetTimer), { once: true });
   const render = (name) => {
     view.hidden = false;
     apps.hidden = true;
     view.innerHTML =
-      name === "status"
-        ? `<div class="page-heading"><p class="eyebrow">OPERATIONS</p><h1>Cluster status</h1><p id="status-live-state" class="muted">Connecting to live telemetry…</p></div><div class="card"><p class="eyebrow">NODES</p><div id="status-cards" class="status-grid" aria-live="polite">Loading…</div></div><div class="card"><p class="eyebrow">INFRASTRUCTURE</p><div id="infra-cards" class="status-grid" aria-live="polite">Loading…</div></div><div class="card"><p class="eyebrow">APPLICATIONS</p><div id="app-status-cards" class="status-grid" aria-live="polite">Loading…</div></div><div class="card"><p class="eyebrow">OBSERVATION SNAPSHOT</p><pre id="snapshot" aria-live="polite">Loading…</pre></div>`
+        name === "status"
+        ? `<div class="page-heading"><p class="eyebrow">OPERATIONS</p><h1>Cluster status</h1><p id="status-live-state" class="muted">Connecting to live telemetry…</p></div><div class="card"><p class="eyebrow">NODES</p><div id="status-cards" class="status-grid" aria-live="polite">Loading…</div></div><div class="card"><p class="eyebrow">INFRASTRUCTURE</p><div id="infra-cards" class="status-grid" aria-live="polite">Loading…</div></div><div class="card"><p class="eyebrow">APPLICATIONS</p><div id="app-status-cards" class="status-grid" aria-live="polite">Loading…</div></div><div id="snapshot" hidden aria-live="polite"></div>`
         : name === "admin"
           ? `<div class="page-heading"><p class="eyebrow">CONTROL</p><h1>Administration</h1></div><div class="card admin-card"><p class="eyebrow">USER ADMINISTRATION</p><h2>Create user</h2><form id="user-form"><label>Username<input name="username" required></label><label>Temporary password<input name="password" type="password" minlength="12" required></label><label>Role<select name="role"><option>viewer</option><option>operator</option><option>administrator</option></select></label><button>Create user</button></form><p class="eyebrow">APPLICATION DIRECTORY</p><h2>Register application</h2><form id="app-form"><label>Name<input name="name" required></label><label>Description<input name="description"></label><label>URL<input name="url" type="url" required></label><label>Source<select name="source"><option value="custom">Custom URL</option><option value="hanix-registry">HaNix registry</option><option value="kubernetes">Kubernetes endpoint</option></select></label><label>Mode<select name="mode"><option value="embedded">Embedded</option><option value="external">External link</option></select></label><label>Icon<input name="icon" value="grid"></label><label><input name="monitor" type="checkbox"> Monitor availability</label><button>Save application</button></form><h2>Access group</h2><form id="group-form"><label>Name<input name="name" required></label><label>Role<select name="role"><option>viewer</option><option>operator</option><option>administrator</option></select></label><button>Save group</button></form><p id="admin-feedback" class="muted" role="status"></p><h2>Users</h2><pre id="users">Loading…</pre><h2>Groups</h2><pre id="groups">Loading…</pre><h2>Applications</h2><pre id="admin-apps">Loading…</pre><h2>Audit log</h2><pre id="audit">Loading…</pre></div>`
           : name === "profile"
-            ? `<div class="page-heading"><p class="eyebrow">PERSONAL SETTINGS</p><h1>Profile</h1></div><div class="card"><h2>${user.username}</h2><p class="muted">Theme and navigation preferences are saved on this browser.</p><button id="profile-logout">Sign out</button></div>`
-            : `<div class="page-heading"><p class="eyebrow">OVERVIEW</p><h1>Home</h1><p class="muted">Your authorized HaNix applications</p></div><div class="card"><p class="eyebrow">APPLICATIONS</p><div id="home-apps" class="app-grid"><p class="muted">Loading applications…</p></div></div>`;
+            ? `<div class="page-heading"><p class="eyebrow">PERSONAL SETTINGS</p><h1>Profile</h1></div><div class="card"><h2>${user.username}</h2><label class="setting-row">Home cards<select id="home-layout"><option value="cards">Cards</option><option value="list">Compact list</option></select></label><button id="profile-logout">Sign out</button><p id="profile-feedback" class="muted" role="status"></p></div>`
+            : name === "workspaces"
+              ? `<div class="page-heading"><p class="eyebrow">PERSONAL DESKTOP</p><h1>Workspaces</h1><p class="muted">Arrange apps and tools into saved workspaces.</p></div><div id="workspace-controls" class="workspace-controls"></div><div id="workspace-editor"></div>`
+              : `<div class="page-heading"><p class="eyebrow">OVERVIEW</p><h1>Home</h1><p class="muted">Your apps and personal workspaces</p></div><div class="home-actions"><button id="new-workspace" data-workspace-action="new">New workspace</button><button id="new-workspace-folder" data-workspace-action="folder">New folder</button></div><div class="card"><p class="eyebrow">YOUR WORKSPACES</p><div id="home-workspaces" class="workspace-cards"><p class="muted">Loading workspaces…</p></div></div><div class="card"><p class="eyebrow">APPLICATIONS</p><div id="home-apps" class="app-grid"><p class="muted">Loading applications…</p></div></div>`;
     if (name === "status") refresh();
     if (name === "admin") loadAdmin();
-    if (name === "home") loadApps();
-    if (name === "profile") document.querySelector("#profile-logout")?.addEventListener("click", () => document.querySelector("#logout").click());
+    if (name === "home") { loadApps(); loadWorkspaces(); }
+    if (name === "workspaces") { loadApps(); loadWorkspaces(); }
+    if (name === "profile") {
+      document.querySelector("#profile-logout")?.addEventListener("click", () => document.querySelector("#logout").click());
+      const layout = document.querySelector("#home-layout");
+      if (layout) layout.value = preferences.homeLayout || "cards";
+    }
   };
   const remember = (item) => {
     const key = "hanix-recent-apps";
@@ -100,7 +115,7 @@ function startShell(user) {
       (entry) => entry.id !== item.id,
     );
     entries.unshift(item);
-    localStorage.setItem(key, JSON.stringify(entries.slice(0, 5)));
+    localStorage.setItem(`${key}:${user.username}`, JSON.stringify(entries.slice(0, 5)));
   };
   const openApp = (item) => {
     if (item.mode === "external")
@@ -314,40 +329,40 @@ function startShell(user) {
     const result = await request("/api/apps");
     if (!result.response.ok) return;
     const directory = result.body;
-    const target = document.querySelector("#apps-nav");
-    target.innerHTML = directory.length
-      ? `<p class="nav-label">APPLICATIONS</p>`
-      : "";
+    applicationDirectory = directory;
+    const target = document.querySelector("#home-app-list");
+    target.replaceChildren();
+    if (directory.length) {
+      const heading = document.createElement("p"); heading.className = "nav-label"; heading.textContent = "AUTHORIZED APPS"; target.append(heading);
+    }
     directory.forEach((item) => {
       const button = document.createElement("button");
-      button.innerHTML = `▣ <span>${item.name}</span>`;
+      button.type = "button"; button.innerHTML = '<span aria-hidden="true">▣</span><span></span>';
+      button.lastElementChild.textContent = item.name;
       button.title = item.name;
       button.addEventListener("click", () => openApp(item));
       target.append(button);
     });
     const home = document.querySelector("#home-apps");
     if (home) {
-      home.innerHTML = directory.length
-        ? directory
-            .map(
-              (item) =>
-                `<button class="app-tile" data-app="${item.id}"><strong>${item.name}</strong><small>${item.description || item.mode}</small></button>`,
-            )
-            .join("")
-        : `<p class="muted">No authorized applications are registered yet.</p>`;
-      directory.forEach((item) =>
-        home
-          .querySelector(`[data-app="${item.id}"]`)
-          ?.addEventListener("click", () => openApp(item)),
-      );
-      const recent = JSON.parse(localStorage.getItem("hanix-recent-apps") || "[]").filter((item) => directory.some((current) => current.id === item.id));
+      home.classList.toggle("compact-list", preferences.homeLayout === "list");
+      home.replaceChildren();
+      if (!directory.length) { const empty = document.createElement("p"); empty.className = "muted"; empty.textContent = "No authorized applications are registered yet."; home.append(empty); }
+      directory.forEach((item) => {
+        const tile = document.createElement("button"); tile.className = "app-tile"; tile.type = "button";
+        const icon = document.createElement("span"); icon.className = "app-icon"; icon.setAttribute("aria-hidden", "true"); icon.textContent = item.icon === "grid" ? "▦" : item.icon;
+        const name = document.createElement("strong"); name.textContent = item.name;
+        const description = document.createElement("small"); description.textContent = item.description || (item.mode === "embedded" ? "Open in workspace" : "Open application");
+        tile.append(icon, name, description); tile.addEventListener("click", () => openApp(item)); home.append(tile);
+      });
+      const recent = JSON.parse(localStorage.getItem(`hanix-recent-apps:${user.username}`) || "[]").filter((item) => directory.some((current) => current.id === item.id));
       if (recent.length) {
         const heading = document.createElement("p");
         heading.className = "eyebrow recent-heading";
         heading.textContent = "RECENTLY OPENED";
         const list = document.createElement("div");
         list.className = "app-grid recent-apps";
-        recent.forEach((item) => { const tile = document.createElement("button"); tile.className = "app-tile"; tile.innerHTML = `<strong></strong><small></small>`; tile.querySelector("strong").textContent = item.name; tile.querySelector("small").textContent = "Resume session"; tile.addEventListener("click", () => openApp(item)); list.append(tile); });
+        recent.forEach((item) => { const tile = document.createElement("button"); tile.className = "app-tile"; tile.innerHTML = `<strong></strong><small></small>`; tile.querySelector("strong").textContent = item.name; tile.querySelector("small").textContent = "Resume session"; tile.addEventListener("click", () => openApp(directory.find((current) => current.id === item.id))); list.append(tile); });
         home.before(heading, list);
       }
     }
@@ -359,7 +374,8 @@ function startShell(user) {
   };
   const setTheme = (light) => {
     document.body.classList.toggle("light", light);
-    localStorage.setItem("hanix-theme", light ? "light" : "dark");
+    preferences.theme = light ? "light" : "dark";
+    request("/api/preferences", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(preferences) });
     document.querySelector("#theme").firstChild.textContent = light
       ? "☼ "
       : "◐ ";
@@ -389,12 +405,262 @@ function startShell(user) {
     await fetch("/api/logout", { method: "POST" });
     renderLogin();
   });
+  document.querySelector("#home-apps-toggle").addEventListener("click", (event) => {
+    const list = document.querySelector("#home-app-list");
+    list.hidden = !list.hidden;
+    event.currentTarget.setAttribute("aria-expanded", String(!list.hidden));
+  });
+  document.querySelector("#view").addEventListener("change", async (event) => {
+    if (event.target.id !== "home-layout") return;
+    preferences.homeLayout = event.target.value;
+    await request("/api/preferences", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(preferences) });
+    document.querySelector("#profile-feedback").textContent = "Preference saved to your account.";
+  });
+  document.querySelector("#view").addEventListener("click", async (event) => {
+    const action = event.target.closest("[data-workspace-action]");
+    if (!action) return;
+    const kind = action.dataset.workspaceAction;
+    if (kind === "new") await createWorkspace();
+    if (kind === "folder") await createWorkspaceFolder();
+    if (kind === "open") { selectedWorkspace = workspaceState.workspaces.find((item) => String(item.id) === action.dataset.id); render("workspaces"); }
+  });
   setCollapsed(localStorage.getItem("hanix-sidebar-collapsed") === "true");
-  const savedTheme = localStorage.getItem("hanix-theme");
-  const systemTheme = window.matchMedia("(prefers-color-scheme: light)");
-  setTheme(savedTheme ? savedTheme === "light" : systemTheme.matches);
-  if (!savedTheme) systemTheme.addEventListener("change", (event) => setTheme(event.matches));
+  request("/api/preferences").then((result) => {
+    preferences = result.response.ok ? result.body : {};
+    setTheme(preferences.theme === "light");
+    const home = document.querySelector("#home-apps");
+    if (home) home.classList.toggle("compact-list", preferences.homeLayout === "list");
+    const layout = document.querySelector("#home-layout");
+    if (layout) layout.value = preferences.homeLayout || "cards";
+  });
   render("home");
+
+  async function loadWorkspaces() {
+    const sequence = ++workspaceLoadSequence;
+    const result = await request("/api/workspaces");
+    if (!result.response.ok || sequence !== workspaceLoadSequence) return;
+    workspaceState = result.body;
+    if (selectedWorkspace) selectedWorkspace = workspaceState.workspaces.find((item) => String(item.id) === String(selectedWorkspace.id)) ?? null;
+    renderWorkspaceNavigation();
+    const cards = document.querySelector("#home-workspaces");
+    if (cards) {
+      cards.replaceChildren(...workspaceState.workspaces.map((workspace) => {
+        const card = document.createElement("button");
+        card.className = "workspace-card";
+        card.dataset.workspaceAction = "open";
+        card.dataset.id = workspace.id;
+        card.innerHTML = `<strong></strong><span></span><small></small>`;
+        card.querySelector("strong").textContent = workspace.name;
+        card.querySelector("span").textContent = workspaceState.groups.find((group) => group.id === workspace.groupId)?.name ?? "Unfiled";
+        card.querySelector("small").textContent = `${workspace.layout.length} items`;
+        return card;
+      }));
+      if (!workspaceState.workspaces.length) cards.innerHTML = '<p class="muted">Create a workspace to arrange apps and widgets.</p>';
+    }
+    const controls = document.querySelector("#workspace-controls");
+    if (controls) renderWorkspaceEditor(controls, document.querySelector("#workspace-editor"));
+  }
+
+  function renderWorkspaceNavigation() {
+    const target = document.querySelector("#workspace-nav");
+    target.replaceChildren();
+    if (workspaceState.workspaces.length) {
+      const label = document.createElement("p"); label.className = "nav-label"; label.textContent = "WORKSPACES"; target.append(label);
+    }
+    const appendGroup = (group, depth = 0) => {
+      const expanded = !collapsedFolders.has(group.id);
+      const heading = document.createElement("button"); heading.type = "button"; heading.className = "workspace-folder-label"; heading.style.paddingLeft = `${12 + depth * 12}px`; heading.textContent = `${expanded ? "▾" : "▸"} ${group.name}`; heading.setAttribute("aria-expanded", String(expanded));
+      heading.addEventListener("click", () => { if (expanded) collapsedFolders.add(group.id); else collapsedFolders.delete(group.id); renderWorkspaceNavigation(); }); target.append(heading);
+      if (expanded) {
+        for (const child of workspaceState.groups.filter((item) => item.parentId === group.id)) appendGroup(child, depth + 1);
+        for (const workspace of workspaceState.workspaces.filter((item) => item.groupId === group.id)) appendWorkspaceLink(target, workspace);
+      }
+    };
+    for (const group of workspaceState.groups.filter((item) => !item.parentId)) appendGroup(group);
+    for (const workspace of workspaceState.workspaces.filter((item) => !item.groupId)) appendWorkspaceLink(target, workspace);
+  }
+
+  function appendWorkspaceLink(target, workspace) {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "workspace-link"; button.textContent = `▱ ${workspace.name}`; button.title = workspace.name; button.setAttribute("aria-label", `Open workspace ${workspace.name}`);
+    button.setAttribute("aria-current", String(selectedWorkspace?.id === workspace.id));
+    button.addEventListener("click", () => { selectedWorkspace = workspace; document.querySelectorAll("nav > button[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === "workspaces")); render("workspaces"); });
+    target.append(button);
+  }
+
+  async function createWorkspace() {
+    const name = window.prompt("Workspace name");
+    if (!name?.trim()) return;
+    const result = await request("/api/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, layout: [] }) });
+    if (!result.response.ok) return window.alert(result.body.error || "Could not create workspace.");
+    const created = result.body;
+    await loadWorkspaces();
+    selectedWorkspace = workspaceState.workspaces.find((workspace) => String(workspace.id) === String(created.id)) ?? created;
+    render("workspaces");
+  }
+
+  async function createWorkspaceFolder() {
+    const name = window.prompt("Folder name");
+    if (!name?.trim()) return;
+    const result = await request("/api/workspaces/groups", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+    if (!result.response.ok) return window.alert(result.body.error || "Could not create folder.");
+    await loadWorkspaces();
+  }
+
+  function renderWorkspaceEditor(controls, editor) {
+    controls.replaceChildren(); editor.replaceChildren();
+    if (!selectedWorkspace && workspaceState.workspaces.length) selectedWorkspace = workspaceState.workspaces[0];
+    const selector = document.createElement("select"); selector.setAttribute("aria-label", "Selected workspace");
+    workspaceState.workspaces.forEach((workspace) => selector.add(new Option(workspace.name, workspace.id, false, selectedWorkspace?.id === workspace.id)));
+    selector.addEventListener("change", () => { selectedWorkspace = workspaceState.workspaces.find((workspace) => String(workspace.id) === selector.value); renderWorkspace("workspaces"); });
+    controls.append(selector);
+    if (selectedWorkspace) {
+      const folderSelect = document.createElement("select"); folderSelect.setAttribute("aria-label", "Workspace folder"); folderSelect.add(new Option("Unfiled", ""));
+      workspaceState.groups.forEach((group) => folderSelect.add(new Option(group.name, group.id, false, group.id === selectedWorkspace.groupId)));
+      folderSelect.addEventListener("change", () => saveWorkspace({ groupId: folderSelect.value || null })); controls.append(folderSelect);
+      for (const [label, delta] of [["Move workspace earlier", -1], ["Move workspace later", 1]]) {
+        const button = document.createElement("button"); button.type = "button"; button.textContent = label;
+        button.addEventListener("click", async () => { const peers = workspaceState.workspaces.filter((item) => item.groupId === selectedWorkspace.groupId).sort((a, b) => a.sortOrder - b.sortOrder); const index = peers.findIndex((item) => item.id === selectedWorkspace.id); const other = peers[index + delta]; if (!other) return; await request(`/api/workspaces/${selectedWorkspace.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ sortOrder: other.sortOrder }) }); await request(`/api/workspaces/${other.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ sortOrder: selectedWorkspace.sortOrder }) }); await loadWorkspaces(); });
+        controls.append(button);
+      }
+    }
+    const create = document.createElement("button"); create.type = "button"; create.textContent = "New workspace"; create.dataset.workspaceAction = "new"; controls.append(create);
+    const folder = document.createElement("button"); folder.type = "button"; folder.textContent = "New folder"; folder.dataset.workspaceAction = "folder"; controls.append(folder);
+    if (!selectedWorkspace) { editor.innerHTML = '<div class="card"><p class="muted">Create a workspace to get started.</p></div>'; return; }
+    if (workspaceState.groups.length) {
+      const folders = document.createElement("section"); folders.className = "folder-management";
+      const heading = document.createElement("h2"); heading.textContent = "Folders"; folders.append(heading);
+      workspaceState.groups.forEach((group) => {
+        const row = document.createElement("div"); row.className = "folder-row";
+        const label = document.createElement("strong"); label.textContent = group.name;
+        const subfolder = document.createElement("button"); subfolder.type = "button"; subfolder.textContent = "Add subfolder"; subfolder.addEventListener("click", async () => { const name = window.prompt("Subfolder name"); if (!name?.trim()) return; const result = await request("/api/workspaces/groups", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, parentId: group.id }) }); if (!result.response.ok) window.alert(result.body.error || "Could not create subfolder."); await loadWorkspaces(); });
+        const rename = document.createElement("button"); rename.type = "button"; rename.textContent = "Rename"; rename.addEventListener("click", async () => { const name = window.prompt("Folder name", group.name); if (!name?.trim()) return; await request(`/api/workspaces/groups/${group.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) }); await loadWorkspaces(); });
+        const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Delete folder"; remove.addEventListener("click", async () => { if (!window.confirm(`Delete folder ${group.name}? Workspaces will be unfiled.`)) return; await request(`/api/workspaces/groups/${group.id}`, { method: "DELETE" }); await loadWorkspaces(); });
+        const move = (delta) => async () => { const peers = workspaceState.groups.filter((item) => item.parentId === group.parentId).sort((a, b) => a.sortOrder - b.sortOrder); const index = peers.findIndex((item) => item.id === group.id); const other = peers[index + delta]; if (!other) return; await request(`/api/workspaces/groups/${group.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: group.name, parentId: group.parentId, sortOrder: other.sortOrder }) }); await request(`/api/workspaces/groups/${other.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: other.name, parentId: other.parentId, sortOrder: group.sortOrder }) }); await loadWorkspaces(); };
+        const earlier = document.createElement("button"); earlier.type = "button"; earlier.textContent = "Move up"; earlier.setAttribute("aria-label", `Move ${group.name} earlier`); earlier.addEventListener("click", move(-1));
+        const later = document.createElement("button"); later.type = "button"; later.textContent = "Move down"; later.setAttribute("aria-label", `Move ${group.name} later`); later.addEventListener("click", move(1));
+        row.append(label, subfolder, rename, earlier, later, remove); folders.append(row);
+      });
+      renderWorkspace("workspaces").then(() => editor.append(folders));
+    } else {
+      renderWorkspace("workspaces");
+    }
+  }
+
+  async function renderWorkspace(viewName) {
+    const target = document.querySelector("#workspace-editor");
+    if (!target || !selectedWorkspace) return;
+    const directory = applicationDirectory.length ? applicationDirectory : (await request("/api/apps")).body;
+    applicationDirectory = directory;
+    target.innerHTML = `<div class="workspace-heading"><div><p class="eyebrow">WORKSPACE</p><h2 id="workspace-title"></h2></div><div class="workspace-actions"><button id="rename-workspace">Rename</button><button id="add-app-pane">Add app</button><button id="add-widget-pane">Add widget</button><button id="delete-workspace" class="danger">Delete</button></div></div><div id="workspace-elements" class="workspace-elements"></div><p id="workspace-feedback" class="muted" role="status"></p>`;
+    const title = target.querySelector("#workspace-title"); title.textContent = selectedWorkspace.name;
+    target.querySelector("#rename-workspace").addEventListener("click", async () => {
+      const name = window.prompt("Workspace name", selectedWorkspace.name); if (!name?.trim()) return;
+      await saveWorkspace({ name });
+    });
+    target.querySelector("#delete-workspace").addEventListener("click", async () => {
+      if (!window.confirm(`Delete workspace ${selectedWorkspace.name}?`)) return;
+      await request(`/api/workspaces/${selectedWorkspace.id}`, { method: "DELETE" }); selectedWorkspace = null; await loadWorkspaces();
+    });
+    target.querySelector("#add-widget-pane").addEventListener("click", async () => {
+      const type = window.prompt("Widget type: clock, rss, notifications, calendar, grafana", "clock");
+      if (!type) return;
+      const widgetType = type.toLowerCase();
+      let config = {};
+      if (["rss", "calendar", "grafana"].includes(widgetType)) {
+        const url = window.prompt(`${widgetType === "grafana" ? "Approved Grafana panel" : `${widgetType} feed`} HTTPS URL`);
+        if (!url?.trim()) return;
+        config = { url: url.trim() };
+      }
+      const layout = [...selectedWorkspace.layout, { id: `widget-${crypto.randomUUID().slice(0, 8)}`, type: "widget", widgetType, config, x: (selectedWorkspace.layout.length % 2) * 6, y: Math.floor(selectedWorkspace.layout.length / 2) * 4, w: 6, h: 4 }];
+      await saveWorkspace({ layout });
+    });
+    target.querySelector("#add-app-pane").addEventListener("click", async () => {
+      if (!directory.length) return;
+      const selected = window.prompt(`Choose an app ID:\n${directory.map((item) => `${item.id}: ${item.name}`).join("\n")}`);
+      const item = directory.find((app) => String(app.id) === selected);
+      if (!item) return;
+      const layout = [...selectedWorkspace.layout, { id: `app-${crypto.randomUUID().slice(0, 8)}`, type: "app", appId: Number(item.id), x: (selectedWorkspace.layout.length % 2) * 6, y: Math.floor(selectedWorkspace.layout.length / 2) * 4, w: 6, h: 4 }];
+      await saveWorkspace({ layout });
+    });
+    const elements = target.querySelector("#workspace-elements");
+    elements.replaceChildren(...selectedWorkspace.layout.map((element, index) => {
+      const pane = document.createElement("article"); pane.className = `workspace-pane${element.minimized ? " minimized" : ""}${element.maximized ? " maximized" : ""}`;
+      pane.style.gridColumn = element.maximized ? "1 / -1" : `${element.x + 1} / span ${element.w}`;
+      pane.style.gridRow = element.maximized ? "1 / span 4" : `${element.y + 1} / span ${element.h}`;
+      const label = element.type === "app" ? directory.find((item) => Number(item.id) === element.appId)?.name ?? "App unavailable" : element.widgetType;
+      pane.innerHTML = `<header><strong></strong><div class="pane-tools"><button data-action="up" aria-label="Move earlier">↑</button><button data-action="down" aria-label="Move later">↓</button><button data-action="smaller" aria-label="Make smaller">−</button><button data-action="larger" aria-label="Make larger">+</button><button data-action="minimize" aria-label="Minimize pane">_</button><button data-action="maximize" aria-label="Maximize pane">□</button><button data-action="remove" aria-label="Remove pane">×</button></div></header><div class="pane-content"></div>`;
+      pane.querySelector("header strong").textContent = label;
+      const content = pane.querySelector(".pane-content");
+      if (element.type === "widget" && element.widgetType === "clock") content.innerHTML = '<div class="clock-widget"><time data-widget-clock></time><span>Local time</span></div>';
+      else if (element.type === "widget" && element.widgetType === "notifications") {
+        const alerts = directory.filter((item) => item.registryManaged && item.health !== "healthy");
+        const heading = document.createElement("strong"); heading.textContent = "Service notifications";
+        const list = document.createElement("ul"); list.className = "notification-list";
+        if (!alerts.length) { const item = document.createElement("li"); item.textContent = "No reported HaNix app warnings."; list.append(item); }
+        for (const item of alerts) { const entry = document.createElement("li"); entry.textContent = `${item.name}: ${item.health || "unknown"}${item.nodeId ? ` on ${item.nodeId}` : ""}`; list.append(entry); }
+        content.append(heading, list);
+      }
+      else if (element.type === "widget" && ["rss", "calendar"].includes(element.widgetType)) {
+        const loading = document.createElement("p"); loading.className = "muted"; loading.textContent = `Loading ${element.widgetType}…`; content.append(loading);
+        loadRemoteWidget(element, content);
+      }
+      else if (element.type === "widget" && element.widgetType === "grafana") {
+        const frame = document.createElement("iframe"); frame.src = element.config.url; frame.title = "Approved Grafana panel"; frame.loading = "lazy"; frame.referrerPolicy = "no-referrer"; frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups"); content.append(frame);
+      }
+      else if (element.type === "widget") content.innerHTML = `<div class="widget-empty"><strong></strong><p></p></div>`, content.querySelector("strong").textContent = label, content.querySelector("p").textContent = "This widget type is not supported.";
+      else {
+        const appItem = directory.find((item) => Number(item.id) === element.appId);
+        if (appItem?.mode === "embedded") {
+          const frame = document.createElement("iframe"); frame.src = `/api/apps/${appItem.id}/frame`; frame.title = appItem.name; frame.loading = "lazy"; frame.referrerPolicy = "no-referrer"; content.append(frame);
+        } else {
+          const link = document.createElement("a"); link.href = appItem?.url ?? "#"; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = appItem ? `Open ${appItem.name} in a new tab` : "App access is unavailable"; content.append(link);
+        }
+      }
+      pane.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", async () => {
+        const layout = [...selectedWorkspace.layout]; const current = layout[index]; const action = button.dataset.action;
+        if (action === "remove") layout.splice(index, 1);
+        if (action === "up" && index > 0) [layout[index - 1], layout[index]] = [layout[index], layout[index - 1]];
+        if (action === "down" && index < layout.length - 1) [layout[index + 1], layout[index]] = [layout[index], layout[index + 1]];
+        if (action === "smaller") { current.w = Math.max(1, current.w - 1); current.h = Math.max(1, current.h - 1); }
+        if (action === "larger") { current.w = Math.min(12 - current.x, current.w + 1); current.h = Math.min(12, current.h + 1); }
+        if (["remove", "up", "down"].includes(action)) layout.forEach((item, slot) => { item.x = (slot % 2) * 6; item.y = Math.floor(slot / 2) * 4; });
+        if (action === "minimize") current.minimized = !current.minimized;
+        if (action === "maximize") current.maximized = !current.maximized;
+        await saveWorkspace({ layout });
+      }));
+      return pane;
+    }));
+  }
+
+  async function loadRemoteWidget(element, target) {
+    const endpoint = element.widgetType === "rss" ? "rss" : "calendar";
+    const result = await request(`/api/widgets/${endpoint}?url=${encodeURIComponent(element.config.url)}`);
+    target.replaceChildren();
+    if (!result.response.ok) { const unavailable = document.createElement("p"); unavailable.className = "muted"; unavailable.textContent = result.body.error || "Source unavailable."; target.append(unavailable); return; }
+    const entries = element.widgetType === "rss" ? result.body.entries : result.body.events;
+    if (!entries?.length) { const empty = document.createElement("p"); empty.className = "muted"; empty.textContent = "No items were returned."; target.append(empty); return; }
+    const list = document.createElement("ul"); list.className = "widget-items";
+    for (const record of entries) {
+      const item = document.createElement("li");
+      if (element.widgetType === "rss" && record.url) {
+        const link = document.createElement("a"); link.href = record.url; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = record.title; item.append(link);
+        if (record.published) { const date = document.createElement("small"); date.textContent = record.published; item.append(date); }
+      } else {
+        const summary = document.createElement("strong"); summary.textContent = record.summary; item.append(summary);
+        const date = document.createElement("small"); date.textContent = record.start; item.append(date);
+      }
+      list.append(item);
+    }
+    target.append(list);
+  }
+
+  async function saveWorkspace(changes) {
+    const result = await request(`/api/workspaces/${selectedWorkspace.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(changes) });
+    const feedback = document.querySelector("#workspace-feedback");
+    if (!result.response.ok) { if (feedback) feedback.textContent = result.body.error || "Could not save workspace."; return; }
+    selectedWorkspace = result.body; await loadWorkspaces();
+  }
 }
 
 fetch("/api/me").then(async (response) => {

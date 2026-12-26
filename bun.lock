@@ -1,4 +1,15 @@
 {
-  "lockfileVersion": 1,
-  "workspaces": {}
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "hanix-portal",
+      "dependencies": {
+        "postgres": "^4.3.0",
+      },
+    },
+  },
+  "packages": {
+    "postgres": ["postgres@4.3.0", "", {}, "sha512-szNqTXEd4J7oYteLv420B2uDz1dVciUuS15aLjiJUdLma3vRpgxXJgX6cbYiAK8BfLmSwhhdnqe8xgC5Dsuy2w=="],
+  }
 }

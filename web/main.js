@@ -380,10 +380,10 @@ function startShell(user) {
       ? "☼ "
       : "◐ ";
   };
-  document.querySelectorAll("nav > button[data-view]").forEach((button) =>
+  document.querySelectorAll("nav button[data-view]").forEach((button) =>
     button.addEventListener("click", () => {
       document
-        .querySelectorAll("nav > button[data-view]")
+        .querySelectorAll("nav button[data-view]")
         .forEach((item) => item.classList.toggle("active", item === button));
       render(button.dataset.view);
     }),
@@ -493,7 +493,7 @@ function startShell(user) {
     const button = document.createElement("button");
     button.type = "button"; button.className = "workspace-link"; button.textContent = `▱ ${workspace.name}`; button.title = workspace.name; button.setAttribute("aria-label", `Open workspace ${workspace.name}`);
     button.setAttribute("aria-current", String(selectedWorkspace?.id === workspace.id));
-    button.addEventListener("click", () => { selectedWorkspace = workspace; document.querySelectorAll("nav > button[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === "workspaces")); render("workspaces"); });
+    button.addEventListener("click", () => { selectedWorkspace = workspace; document.querySelectorAll("nav button[data-view]").forEach((item) => item.classList.toggle("active", item.dataset.view === "workspaces")); render("workspaces"); });
     target.append(button);
   }
 

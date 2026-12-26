@@ -74,19 +74,25 @@ function formatBytes(value) {
 }
 
 function startShell(user) {
-  app.innerHTML = `<aside class="sidebar"><div class="brand"><span>H</span><strong>HaNix</strong><button id="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div><nav aria-label="Primary navigation"><div class="home-navigation"><button class="active" data-view="home" title="Home">⌂ <span>Home</span></button><button id="home-apps-toggle" aria-expanded="false" aria-controls="home-app-list" aria-label="Expand authorized apps" title="Expand authorized apps">▾</button></div><div id="home-app-list" hidden></div><button data-view="workspaces" title="Workspaces">▦ <span>Workspaces</span></button><div id="workspace-nav" class="workspace-nav"></div><button data-view="status" title="Cluster status">◫ <span>Cluster status</span></button>${user.role === "administrator" ? '<button data-view="admin" title="Administration">⚙ <span>Administration</span></button>' : ""}</nav><div class="account"><button id="theme" aria-label="Toggle theme" title="Toggle theme">◐ <span>Theme</span></button><button id="profile" aria-label="Open profile" title="Open profile">◯ <span>${user.username}</span></button><button id="logout" aria-label="Sign out" title="Sign out">↪ <span>Sign out</span></button></div></aside><main class="workspace"><section id="view"></section><section id="apps" hidden></section></main>`;
+  app.innerHTML = `<aside class="sidebar"><div class="brand"><span>H</span><strong>HaNix</strong><button id="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button></div><nav aria-label="Primary navigation"><div class="home-navigation"><button class="active" data-view="home" title="Home">⌂ <span>Home</span></button><button id="home-apps-toggle" aria-expanded="false" aria-controls="home-app-list" aria-label="Expand authorized apps" title="Expand authorized apps">▾</button></div><div id="home-app-list" hidden></div><button data-view="workspaces" title="Workspaces">▦ <span>Workspaces</span></button><div id="workspace-nav" class="workspace-nav"></div><button data-view="status" title="Cluster status">◫ <span>Cluster status</span></button>${user.role === "administrator" ? '<button data-view="admin" title="Administration">⚙ <span>Administration</span></button>' : ""}</nav><div class="account"><button id="theme" aria-label="Toggle theme" title="Toggle theme">◐ <span>Theme</span></button><button id="profile" aria-label="Open profile" title="Open profile">◯ <span>${user.username}</span></button><button id="logout" aria-label="Sign out" title="Sign out">↪ <span>Sign out</span></button></div></aside><main class="workspace"><section id="view"></section><section id="apps" hidden></section><div id="frame-parking" hidden aria-hidden="true"></div></main>`;
   const view = document.querySelector("#view");
   const apps = document.querySelector("#apps");
+  const frameParking = document.querySelector("#frame-parking");
   const opened = new Map();
+  const workspaceFrames = new Map();
   let workspaceState = { groups: [], workspaces: [] };
   let workspaceLoadSequence = 0;
   let selectedWorkspace = null;
   let preferences = {};
   let applicationDirectory = [];
   const collapsedFolders = new Set();
+  const parkWorkspaceFrames = () => {
+    document.querySelectorAll("#workspace-editor iframe[data-workspace-frame]").forEach((frame) => frameParking.append(frame));
+  };
   const widgetTimer = setInterval(() => document.querySelectorAll("[data-widget-clock]").forEach((target) => { target.textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }); }), 1000);
   window.addEventListener("pagehide", () => clearInterval(widgetTimer), { once: true });
   const render = (name) => {
+    parkWorkspaceFrames();
     view.hidden = false;
     apps.hidden = true;
     view.innerHTML =
@@ -449,6 +455,14 @@ function startShell(user) {
     const result = await request("/api/workspaces");
     if (!result.response.ok || sequence !== workspaceLoadSequence) return;
     workspaceState = result.body;
+    const liveFrameKeys = new Set(workspaceState.workspaces.flatMap((workspace) => workspace.layout
+      .filter((element) => element.type === "app")
+      .map((element) => `${workspace.id}:${element.id}`)));
+    for (const [key, frame] of workspaceFrames) {
+      if (liveFrameKeys.has(key)) continue;
+      frame.remove();
+      workspaceFrames.delete(key);
+    }
     if (selectedWorkspace) selectedWorkspace = workspaceState.workspaces.find((item) => String(item.id) === String(selectedWorkspace.id)) ?? null;
     renderWorkspaceNavigation();
     const cards = document.querySelector("#home-workspaces");
@@ -517,6 +531,7 @@ function startShell(user) {
   }
 
   function renderWorkspaceEditor(controls, editor) {
+    parkWorkspaceFrames();
     controls.replaceChildren(); editor.replaceChildren();
     if (!selectedWorkspace && workspaceState.workspaces.length) selectedWorkspace = workspaceState.workspaces[0];
     const selector = document.createElement("select"); selector.setAttribute("aria-label", "Selected workspace");
@@ -621,7 +636,18 @@ function startShell(user) {
       else {
         const appItem = directory.find((item) => Number(item.id) === element.appId);
         if (appItem?.mode === "embedded") {
-          const frame = document.createElement("iframe"); frame.src = `/api/apps/${appItem.id}/frame`; frame.title = appItem.name; frame.loading = "lazy"; frame.referrerPolicy = "no-referrer"; content.append(frame);
+          const frameKey = `${selectedWorkspace.id}:${element.id}`;
+          let frame = workspaceFrames.get(frameKey);
+          if (frame && frame.dataset.appId !== String(appItem.id)) {
+            frame.remove();
+            workspaceFrames.delete(frameKey);
+            frame = null;
+          }
+          if (!frame) {
+            frame = document.createElement("iframe"); frame.src = `/api/apps/${appItem.id}/frame`; frame.title = appItem.name; frame.loading = "lazy"; frame.referrerPolicy = "no-referrer"; frame.dataset.workspaceFrame = frameKey; frame.dataset.appId = String(appItem.id);
+            workspaceFrames.set(frameKey, frame);
+          }
+          content.append(frame);
         } else {
           const link = document.createElement("a"); link.href = appItem?.url ?? "#"; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = appItem ? `Open ${appItem.name} in a new tab` : "App access is unavailable"; content.append(link);
         }
